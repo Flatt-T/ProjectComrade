@@ -61,7 +61,8 @@ export type Command =
   | { t: 'consentGrant'; requestId: string; engineer: number; building: number; owner: number; requester: number; ownerGen: number }
   /** Persistent profile only (PW18): units walk to the region edge and depart
    *  into the cross-region transfer pipeline. */
-  | { t: 'depart'; ids: number[] };
+  /** `cell`: seamless world — leave through this exact edge cell (THU-2943). */
+  | { t: 'depart'; ids: number[]; cell?: number };
 
 export interface PlayerSetup {
   name: string; faction: string; ai: boolean; team?: number; level?: AILevel; ally?: number; autoRepair?: boolean;
@@ -352,6 +353,8 @@ export interface Entity {
    * new owner's building. -1 = unstamped (pre-binding entities/orders).
    */
   enterOwner: number;
+  /** THU-2943 seam crossing: the edge cell this unit must leave through, or -1 (nearest edge). */
+  departCell: number;
   /**
    * PW34 ownership generation: incremented on EVERY ownership change of this
    * entity (capture, site contest, durable transfer). Consent grants record
@@ -1058,8 +1061,11 @@ export class Game {
         for (const u of own(cmd.ids)) {
           if (u.carrying || u.drone || u.controls || u.carriedBy) continue;
           const kind = this.moveClass(this.unitDef(u));
-          const goal = this.edgeGoalCell(u, kind);
+          // A seam crossing names its edge cell; a legacy transfer takes the nearest edge.
+          const seam = cmd.cell !== undefined && this.isEdgeCell(cmd.cell) && passable(this.pack, this.map, cmd.cell, kind) ? cmd.cell : -1;
+          const goal = seam >= 0 ? seam : this.edgeGoalCell(u, kind);
           if (goal < 0) continue;
+          u.departCell = seam;
           u.order = 'depart'; u.target = 0; u.force = false; u.goal = goal; u.path = this.pathFor(u, goal); u.repathTick = 0;
           if (u.hstate) u.hstate = 'seek';
         }
@@ -1300,7 +1306,7 @@ export class Game {
       order: 'idle', path: [], goal: -1, resume: -1, target: 0, cooldown: 0, repathTick: 0,
       hstate: 'seek', cargo: 0, cargoValue: 0, harvestCell: -1, homeField: -1, timer: 0, dock: 0,
       cx: 0, cy: 0, w: 1, h: 1, repairing: false, dockedBy: 0, originalOwner: owner, convertedUntil: 0, born: this.tick, exposed: false, charge: 0, force: false, fireCell: -1,
-      xp: 0, rank: 0, ammo: 0, deployed: false, disguised: false, stillTicks: 0, carrying: 0, carriedBy: 0, controls: 0, c4At: 0, c4By: -1, invulnUntil: 0, heldUntil: 0, drone: 0, warp: -999, passengers: [], bound: 0, shielded: false, battleAt: -1, recoveryProtected: false, packedType: '',
+      xp: 0, rank: 0, ammo: 0, deployed: false, disguised: false, stillTicks: 0, carrying: 0, carriedBy: 0, controls: 0, c4At: 0, c4By: -1, invulnUntil: 0, heldUntil: 0, drone: 0, warp: -999, departCell: -1, passengers: [], bound: 0, shielded: false, battleAt: -1, recoveryProtected: false, packedType: '',
       faction: this.players[owner]?.faction ?? '', durableId: '', enterIntent: 0, enterOwner: -1, ownerGen: 0,
     };
   }
@@ -2637,16 +2643,39 @@ export class Game {
     return best;
   }
 
+  /** A cell on the region boundary. */
+  isEdgeCell(cell: number): boolean {
+    const { w, h } = this.map;
+    if (!Number.isInteger(cell) || cell < 0 || cell >= w * h) return false;
+    const x = cell % w, y = Math.floor(cell / w);
+    return x === 0 || y === 0 || x === w - 1 || y === h - 1;
+  }
+
+  /** Distance from (cx, cy) to the boundary line that `edgeCell` lies on. */
+  private edgeDistance(edgeCell: number, cx: number, cy: number): number {
+    const { w, h } = this.map;
+    const x = edgeCell % w, y = Math.floor(edgeCell / w);
+    if (x === 0) return cx;
+    if (x === w - 1) return w - 1 - cx;
+    if (y === 0) return cy;
+    return h - 1 - cy;
+  }
+
   /** Walk the depart order to the edge, then leave with a full manifest. */
   private departThink(u: Entity, def: UnitDef) {
     const { w, h } = this.map;
     const cx = Math.floor(u.x / LEPTONS), cy = Math.floor(u.y / LEPTONS);
     // On the edge or the cell beside it — depart. Units that cannot reach the
-    // boundary (islands, blocked paths) never leave the region.
-    if (Math.min(cx, w - 1 - cx, cy, h - 1 - cy) <= 1) { this.departNow(u); return; }
+    // boundary (islands, blocked paths) never leave the region. A seam crossing
+    // leaves only at its own edge, never early through another one.
+    const seam = u.departCell >= 0 ? u.departCell : -1;
+    const atEdge = seam >= 0
+      ? this.edgeDistance(seam, cx, cy) <= 1
+      : Math.min(cx, w - 1 - cx, cy, h - 1 - cy) <= 1;
+    if (atEdge) { this.departNow(u); return; }
     if (!u.path.length) {
       if (u.goal < 0 || this.tick >= u.repathTick) {
-        const goal = this.edgeGoalCell(u, this.moveClass(def));
+        const goal = seam >= 0 ? seam : this.edgeGoalCell(u, this.moveClass(def));
         if (goal < 0) { u.order = 'idle'; return; }
         u.goal = goal; u.path = this.pathFor(u, goal); u.repathTick = this.tick + 20;
       }

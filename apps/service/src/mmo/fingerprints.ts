@@ -64,6 +64,14 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // THU-2943 seamless hand-over: `depart` gains an optional exit cell. Same
+    // engine-compat runs against d762…: genesis and resume IDENTICAL on all
+    // three scenarios; legacy depart (no cell) behaves exactly as before.
+    artifact: '667e04b36b0d08086ec1979b7b5b747b088c4bf14782ec8fc68929690d796630',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

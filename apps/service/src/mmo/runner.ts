@@ -192,6 +192,8 @@ interface TransferArrival {
   manifest: TransferManifestEntry;
   entryCell: number;
   placement: TransferPlacement;
+  /** THU-2943: onward move target after a seam crossing (cell index). */
+  continueTo?: number;
 }
 
 const SIM_ACTIONS = new Set([
@@ -1418,6 +1420,13 @@ export class RegionRunner {
     }
     this.bindEntity(arrival.transferId, actual.simId);
     this.bindEntity(arrival.entityId, actual.simId);
+    // THU-2943: a seam crossing continues to its target on this side of the
+    // seam. Part of the journaled arrival, so replay issues the same order.
+    const c = arrival.continueTo;
+    const unit = game.entities.get(actual.simId);
+    if (unit && c !== undefined && Number.isSafeInteger(c) && c >= 0 && c < game.map.w * game.map.h) {
+      game.enqueue(unit.owner, { t: 'move', ids: [actual.simId], x: c % game.map.w, y: Math.floor(c / game.map.w) }, tick + 1);
+    }
   }
 
   private async receiptTransferArrival(eventSeq: string, payload: unknown, tick: number): Promise<void> {
@@ -1455,8 +1464,10 @@ export class RegionRunner {
         const simId = probe.spawnTransfer(manifest, entryCell, transfer.transfer_id);
         const placement = simId === null ? null : this.transferPlacement(probe, simId, manifest);
         if (placement) {
+          const continueTo = this.seamContinueCell(transfer);
           arrival = {
             v: 1, transferId: transfer.transfer_id, entityId: transfer.entity_id, manifest, entryCell, placement,
+            ...(continueTo !== undefined ? { continueTo } : {}),
           };
         }
       }
@@ -1513,7 +1524,33 @@ export class RegionRunner {
 
   /** Deterministic arrival cell: far from live entities, on vehicle-passable
    *  terrain, seeded by the transfer id so retries pick the same region. */
+  /** THU-2943: a seam crossing enters at the matching cell of the opposite edge. */
+  private seamEntryCell(t: TransferRow): number | undefined {
+    const seam = (t.payload as { seam?: { edge?: string; along?: number } } | null)?.seam;
+    const g = this.game!;
+    if (!seam || typeof seam.along !== 'number') return undefined;
+    const { w, h } = g.map;
+    const a = (n: number) => Math.max(0, Math.min(n - 1, Math.trunc(seam.along!)));
+    switch (seam.edge) {
+      case 'east': return a(h) * w;                // left the source east: enter on our west edge
+      case 'west': return a(h) * w + (w - 1);
+      case 'south': return a(w);                   // left the source south: enter on our north edge
+      case 'north': return (h - 1) * w + a(w);
+      default: return undefined;
+    }
+  }
+
+  private seamContinueCell(t: TransferRow): number | undefined {
+    const seam = (t.payload as { seam?: { toX?: number; toY?: number } } | null)?.seam;
+    const g = this.game!;
+    if (!seam || typeof seam.toX !== 'number' || typeof seam.toY !== 'number') return undefined;
+    if (seam.toX < 0 || seam.toY < 0 || seam.toX >= g.map.w || seam.toY >= g.map.h) return undefined;
+    return seam.toY * g.map.w + seam.toX;
+  }
+
   private transferEntryCell(t: TransferRow): number {
+    const seamCell = this.seamEntryCell(t);
+    if (seamCell !== undefined) return seamCell;
     const g = this.game!;
     const spec = this.simSpecFromRegion();
     const keepAway = [...g.entities.values()]

@@ -623,6 +623,11 @@ export type MmoWorldAction =
    *  The entity walks to the region edge, then the durable transfer protocol
    *  carries its full state — one stable identity, never duplicated. */
   | { t: 'regionTransfer'; entityId: MmoId; destRegionId: MmoId }
+  /** THU-2943 seamless world: carry units across a region edge. The server
+   *  resolves the neighbouring region from the world layout — never the client.
+   *  `along` is the cell along that edge; `toX`/`toY` the onward target cell on
+   *  the far side, in the neighbouring region's coordinates. */
+  | { t: 'seamMove'; entityIds: MmoId[]; edge: 'north' | 'south' | 'east' | 'west'; along: number; toX?: number; toY?: number }
   | { t: 'regionTransferCancel'; entityId: MmoId }
   /** PW34: allied Engineer capture consent. The requester asks the building's
    *  current owner; only the owner may accept/decline, and an accepted grant is
@@ -874,7 +879,7 @@ const WORLD_KINDS = new Set(['sell', 'pack', 'unpack', 'redeploy', 'barterOffer'
   'selectShield', 'clearShield', 'endRecovery', 'settle', 'chat', 'ping', 'objectiveClaim', 'engineerRequest', 'engineerConsent', 'engineerCancel', 'engineerConsentList',
   'allianceCreate', 'allianceInvite', 'allianceJoin', 'allianceLeave', 'allianceKick',
   'allianceSetPermissions', 'allianceDisband', 'setAutoRepair',
-  'regionTransfer', 'regionTransferCancel']);
+  'regionTransfer', 'regionTransferCancel', 'seamMove']);
 
 function ids(value: unknown, max = 64): value is MmoId[] {
   return Array.isArray(value) && value.length <= max && value.every(uuid);
@@ -958,6 +963,14 @@ export function parseMmoAction(value: unknown): MmoAction {
     case 'allianceDisband': return { t } as MmoAction;
     case 'setAutoRepair': if (typeof v.on !== 'boolean') throw new Error('setAutoRepair requires a boolean'); return { t, on: v.on } as MmoAction;
     case 'regionTransfer': if (!uuid(v.entityId) || !uuid(v.destRegionId)) throw new Error('regionTransfer requires entity and destination region'); return { t, entityId: v.entityId, destRegionId: v.destRegionId } as MmoAction;
+    case 'seamMove': {
+      needIds();
+      if (!['north', 'south', 'east', 'west'].includes(v.edge as string)) throw new Error('seamMove requires an edge');
+      if (!cell(v.along)) throw new Error('seamMove requires a cell along the edge');
+      const onward = v.toX !== undefined || v.toY !== undefined;
+      if (onward && (!cell(v.toX) || !cell(v.toY))) throw new Error('seamMove onward target must be a cell');
+      return { t, entityIds: v.entityIds, edge: v.edge, along: v.along, ...(onward ? { toX: v.toX, toY: v.toY } : {}) } as MmoAction;
+    }
     case 'regionTransferCancel': if (!uuid(v.entityId)) throw new Error('regionTransferCancel requires an entity'); return { t, entityId: v.entityId } as MmoAction;
     case 'engineerRequest':
       if (!uuid(v.engineerId) || !uuid(v.buildingId)) throw new Error('engineerRequest requires engineer and building');
