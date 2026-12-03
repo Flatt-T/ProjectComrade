@@ -16,8 +16,9 @@ import { LEPTONS } from '../../fusion/src/core.js';
 import type { Entity, Game } from '../../fusion/src/game.js';
 import {
   type EntityViewV1, type MapViewV1, type OrbitCamera, type RenderFrameV1,
-  WATER_SURFACE, buildMapView, buildRenderFrame, cellAt, clampOrbit, eyeOf, facingYaw, hexRgb, screenAxes,
+  WATER_SURFACE, buildMapView, buildRenderFrame, cellAt, clampOrbit, deckHeightFor, eyeOf, facingYaw, hexRgb, screenAxes,
 } from '../../fusion-view/src/index.js';
+import type { SpanCondition } from '../../fusion/src/bridges.js';
 
 export interface Camera { x: number; y: number; zoom: number }
 export interface Ghost { item: string; x: number; y: number }
@@ -28,11 +29,13 @@ const PX = 32;
 const BASE_DIST = 26;
 
 const UP = new THREE.Vector3(0, 1, 0);
+const BRIDGE_PARTS = new Set(['bridgeDeck', 'rail', 'pier', 'scaffold', 'hut', 'hutRoof']);
 
 /** A growable instanced part (one geometry + material, many instances). */
 class Part {
   mesh: THREE.InstancedMesh;
   count = 0;
+  name = '';
   constructor(private scene: THREE.Scene, private geo: THREE.BufferGeometry, private mat: THREE.Material, private cap = 256, private shadows = true) {
     this.mesh = this.make(cap);
   }
@@ -107,6 +110,7 @@ export class FusionRenderer3D {
   private overlay: CanvasRenderingContext2D;
   private mapView!: MapViewV1;
   private mapRev = -1;
+  private vtxH: Float32Array | null = null;
   private terrain!: THREE.Mesh;
   private terrainGeo!: THREE.BufferGeometry;
   private colorTex!: THREE.DataTexture;
@@ -238,12 +242,26 @@ export class FusionRenderer3D {
 
   // ------------------------------------------------------------- projection
 
-  /** Ground height (view) under a fractional cell point. */
+  /** Terrain surface height under a fractional cell point (bilinear over the mesh's own vertices). */
   groundAt(cx: number, cy: number): number {
     const m = this.mapView;
-    if (!m) return 0;
-    const x = Math.max(0, Math.min(m.w - 1, Math.floor(cx))), y = Math.max(0, Math.min(m.h - 1, Math.floor(cy)));
-    return m.heights[y * m.w + x];
+    if (!m || !this.vtxH) return 0;
+    const x = Math.max(0, Math.min(m.w - 1e-4, cx)), y = Math.max(0, Math.min(m.h - 1e-4, cy));
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, vw = m.w + 1;
+    const a = this.vtxH[y0 * vw + x0], b = this.vtxH[y0 * vw + x0 + 1];
+    const c = this.vtxH[(y0 + 1) * vw + x0], d = this.vtxH[(y0 + 1) * vw + x0 + 1];
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+  }
+
+  /** Deck height when the cell is an intact bridge deck, else null. */
+  private deckAt(cx: number, cy: number): number | null {
+    const map = this.game.map;
+    if (!map.deck) return null;
+    const i = Math.max(0, Math.min(map.h - 1, Math.floor(cy))) * map.w + Math.max(0, Math.min(map.w - 1, Math.floor(cx)));
+    const d = map.deck[i];
+    if (!d || !map.spanUp![d - 1]) return null;
+    const layout = map.bridges!.find(b => b.spans.some(s => s.index === d - 1));
+    return layout ? deckHeightFor(layout.level) : null;
   }
 
   private worldToScreen(x: number, y: number, z: number) {
@@ -256,6 +274,8 @@ export class FusionRenderer3D {
     const def = e.kind === 'unit' ? this.game.pack.units[e.type] : undefined;
     const cx = e.x / LEPTONS, cy = e.y / LEPTONS;
     if (def?.kind === 'naval') return WATER_SURFACE;
+    const deck = def?.kind !== 'aircraft' ? this.deckAt(cx, cy) : null;
+    if (deck !== null) return deck;
     let alt = 0;
     if (def?.kind === 'aircraft') alt = (def.altitude ?? 1.5) * (e.order === 'rearm' && e.x === e.px && e.y === e.py ? 0.25 : 1);
     return Math.max(this.groundAt(cx, cy), WATER_SURFACE) + alt;
@@ -280,7 +300,10 @@ export class FusionRenderer3D {
     const { w, h } = this.viewSize();
     this.ray.setFromCamera(new THREE.Vector2((sx / w) * 2 - 1, -(sy / h) * 2 + 1), this.cam);
     if (this.terrain) {
-      const hits = this.ray.intersectObject(this.terrain, false);
+      // Decks first: clicking a bridge picks the deck cell, not the water below.
+      const targets: THREE.Object3D[] = [this.terrain];
+      if (this.parts.bridgeDeck?.count) targets.unshift(this.parts.bridgeDeck.mesh);
+      const hits = this.ray.intersectObjects(targets, false);
       if (hits.length) return { x: hits[0].point.x, z: hits[0].point.z };
     }
     const o = this.ray.ray.origin, d = this.ray.ray.direction;
@@ -321,6 +344,7 @@ export class FusionRenderer3D {
     const vw = w + 1, vh = h + 1;
     const pos = new Float32Array(vw * vh * 3);
     const uv = new Float32Array(vw * vh * 2);
+    const vtx = this.vtxH = new Float32Array(vw * vh);
     for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) {
       let sum = 0, n = 0;
       for (const [dx, dy] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) {
@@ -330,6 +354,7 @@ export class FusionRenderer3D {
       }
       const k = y * vw + x;
       pos[k * 3] = x; pos[k * 3 + 1] = n ? sum / n : 0; pos[k * 3 + 2] = y;
+      vtx[k] = pos[k * 3 + 1];
       uv[k * 2] = x / w; uv[k * 2 + 1] = y / h;
     }
     const idx = new Uint32Array(w * h * 6);
@@ -367,13 +392,15 @@ export class FusionRenderer3D {
     this.scene.add(this.terrain);
 
     if (this.water) { this.scene.remove(this.water); this.water.geometry.dispose(); (this.water.material as THREE.Material).dispose(); }
-    const waterMat = new THREE.MeshPhongMaterial({ color: 0x2a6f9e, transparent: true, opacity: 0.78, shininess: 90, specular: 0x88bbdd });
+    const waterMat = new THREE.MeshPhongMaterial({ color: 0x2a6f9e, transparent: true, opacity: 0.82, shininess: 40, specular: 0x2a4050 });
     this.applyFog(waterMat, w, h);
     this.water = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), waterMat);
     this.water.receiveShadow = true;
     this.scene.add(this.water);
     this.water.scale.set(w, 1, h);
     this.water.position.set(w / 2, WATER_SURFACE, h / 2);
+    // Bridges are terrain infrastructure: the same fog shading applies to them.
+    for (const k of ['bridgeDeck', 'rail', 'pier', 'hut', 'hutRoof']) this.applyFog(this.parts[k].mesh.material as THREE.Material, w, h);
   }
 
   /**
@@ -388,7 +415,7 @@ export class FusionRenderer3D {
       shader.uniforms.fogMapSize = { value: new THREE.Vector2(w, h) };
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nuniform vec2 fogMapSize;\nvarying vec2 vFowUv;')
-        .replace('#include <project_vertex>', '#include <project_vertex>\nvFowUv = (modelMatrix * vec4(transformed, 1.0)).xz / fogMapSize;');
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvec4 fowW = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\nfowW = instanceMatrix * fowW;\n#endif\nvFowUv = (modelMatrix * fowW).xz / fogMapSize;');
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\nuniform sampler2D fogOfWar;\nvarying vec2 vFowUv;')
         .replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor.rgb *= texture2D(fogOfWar, vFowUv).r;');
@@ -428,9 +455,16 @@ export class FusionRenderer3D {
       dome: new Part(S, new THREE.SphereGeometry(0.5, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), std(0.5)),
       crystal: new Part(S, new THREE.OctahedronGeometry(0.16, 0).scale(0.8, 1.4, 0.8).translate(0, 0.12, 0), new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.1, emissive: 0x222200 }), 1024, false),
       ring: new Part(S, new THREE.RingGeometry(0.42, 0.5, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }), 64, false),
+      bridgeDeck: new Part(S, new THREE.BoxGeometry(1, 0.14, 1).translate(0, -0.07, 0), std(0.85), 128),
+      rail: new Part(S, new THREE.BoxGeometry(1, 0.16, 0.08).translate(0, 0.08, 0), std(0.6), 128),
+      pier: new Part(S, new THREE.CylinderGeometry(0.16, 0.2, 1, 8).translate(0, 0.5, 0), std(0.9), 64),
+      scaffold: new Part(S, new THREE.BoxGeometry(0.96, 0.4, 0.96).translate(0, -0.2, 0), new THREE.MeshBasicMaterial({ color: 0xe8c040, wireframe: true, transparent: true, opacity: 0.7 }), 64, false),
+      hut: new Part(S, new THREE.BoxGeometry(0.62, 0.42, 0.62).translate(0, 0.21, 0), std(0.8), 16),
+      hutRoof: new Part(S, new THREE.ConeGeometry(0.5, 0.3, 4).rotateY(Math.PI / 4).translate(0, 0.57, 0), std(0.7), 16),
       shot: new Part(S, new THREE.SphereGeometry(0.06, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff }), 128, false),
       blast: new Part(S, new THREE.SphereGeometry(0.5, 12, 8), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false }), 128, false),
     };
+    for (const [name, part] of Object.entries(this.parts)) part.name = name;
   }
 
   private resourcesDirty = true;
@@ -468,6 +502,7 @@ export class FusionRenderer3D {
     this.updateFog(frame);
     this.syncCamera();
     this.placeEntities(frame, alpha);
+    this.placeBridges(frame);
     this.placeGhost();
     if (this.renderer && !this.contextLost) {
       const pr = this.renderer.getPixelRatio();
@@ -478,7 +513,8 @@ export class FusionRenderer3D {
   }
 
   private placeEntities(frame: RenderFrameV1, alpha: number) {
-    for (const p of Object.values(this.parts)) if (p !== this.parts.crystal) p.begin();
+    const own = (p: Part) => p !== this.parts.crystal && !BRIDGE_PARTS.has(p.name);
+    for (const p of Object.values(this.parts)) if (own(p)) p.begin();
     const P = this.parts;
     const team = new THREE.Color(), dark = new THREE.Color(), metal = new THREE.Color(0x8a8f8c);
     for (const e of frame.entities) {
@@ -486,7 +522,8 @@ export class FusionRenderer3D {
       team.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
       dark.copy(team).multiplyScalar(0.55);
       const x = e.px + (e.x - e.px) * alpha, z = e.py + (e.y - e.py) * alpha;
-      const ground = Math.max(this.groundAt(x, z), WATER_SURFACE);
+      const deck = e.onDeck ? this.deckAt(x, z) : null;
+      const ground = deck ?? Math.max(this.groundAt(x, z), WATER_SURFACE);
       if (e.kind === 'structure') { this.placeStructure(e, team, dark, metal); continue; }
       const yaw = facingYaw(e.facing), tyaw = facingYaw(e.turret);
       switch (e.unitKind) {
@@ -539,7 +576,59 @@ export class FusionRenderer3D {
       const s = size * (0.3 + k);
       P.blast.push(compose(fx.x, gy + 0.2, fx.y, 0, s, s * 0.8, s), tmpC.setRGB(1, 0.75 - 0.5 * k, 0.25 * (1 - k)));
     }
-    for (const p of Object.values(this.parts)) if (p !== this.parts.crystal) p.end();
+    for (const p of Object.values(this.parts)) if (own(p)) p.end();
+  }
+
+  /**
+   * F3D WORLD-008: decks, rails, piers, rebuild scaffolds and repair huts.
+   * Span condition shown is the viewer's last-known state: it updates only
+   * while some cell of the span is in sight (no live leak under fog).
+   */
+  private bridgeMemory = new Map<string, SpanCondition>();
+  private placeBridges(frame: RenderFrameV1) {
+    const P = this.parts, map = this.game.map;
+    for (const k of BRIDGE_PARTS) P[k].begin();
+    const fog = frame.fog;
+    const deckIntact = new THREE.Color(0x8f8676), deckDamaged = new THREE.Color(0x6e5b47), pierCol = new THREE.Color(0x6c6a62);
+    const railCol = new THREE.Color(0x4c4a44), hutCol = new THREE.Color(0xc9b27a), roofCol = new THREE.Color(0x7a4a2c);
+    for (const b of frame.bridges) {
+      b.spans.forEach((span, k) => {
+        const key = `${b.id}:${k}`;
+        // Live while in sight or while it is the viewer's own repair job; otherwise last-known
+        // (a never-seen bridge is remembered as built, its map state).
+        const live = !fog || span.cells.some(c => fog[c] === 2) || b.job?.owner === this.viewer;
+        if (live) this.bridgeMemory.set(key, span.condition);
+        else if (!this.bridgeMemory.has(key)) this.bridgeMemory.set(key, 'intact');
+        const cond = this.bridgeMemory.get(key)!;
+        span.cells.forEach((c, n) => {
+          const x = c % map.w, z = Math.floor(c / map.w);
+          if (cond === 'intact' || cond === 'damaged') {
+            P.bridgeDeck.push(compose(x + 0.5, b.deckHeight, z + 0.5, 0, 1, 1, 1), cond === 'damaged' ? deckDamaged : deckIntact);
+            // Rails on each outside edge of the deck.
+            const sides = b.axis === 'x' ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+            for (const [dx, dz] of sides) {
+              const nx = x + dx, nz = z + dz;
+              if (nx >= 0 && nz >= 0 && nx < map.w && nz < map.h && map.deck![nz * map.w + nx]) continue;
+              const yaw = b.axis === 'x' ? 0 : Math.PI / 2;
+              P.rail.push(compose(x + 0.5 + dx * 0.46, b.deckHeight, z + 0.5 + dz * 0.46, yaw, 1, 1, 1), railCol);
+            }
+          } else if (cond === 'rebuilding') {
+            P.scaffold.push(compose(x + 0.5, b.deckHeight, z + 0.5, 0, 1, 1, 1), tmpC.setRGB(0.9, 0.75, 0.25));
+          }
+          // A pier at the start of every span (both lanes), standing in the river bed.
+          if (n < 2) {
+            const base = this.groundAt(x + 0.5, z + 0.5) - 0.1;
+            P.pier.push(compose(x + 0.5, base, z + 0.5, 0, 1, Math.max(0.1, b.deckHeight - 0.14 - base), 1), pierCol);
+          }
+        });
+      });
+      for (const h of b.huts) {
+        const x = (h % map.w) + 0.5, z = Math.floor(h / map.w) + 0.5, gy = this.groundAt(x, z);
+        P.hut.push(compose(x, gy, z, 0, 1, 1, 1), hutCol);
+        P.hutRoof.push(compose(x, gy, z, 0, 1, 1, 1), b.job ? tmpC.setRGB(0.9, 0.75, 0.25) : roofCol);
+      }
+    }
+    for (const k of BRIDGE_PARTS) P[k].end();
   }
 
   private placeStructure(e: EntityViewV1, team: THREE.Color, dark: THREE.Color, metal: THREE.Color) {
@@ -612,6 +701,16 @@ export class FusionRenderer3D {
       ctx.fillStyle = e.hpFrac > 0.5 ? '#3ce060' : e.hpFrac > 0.25 ? '#f0d040' : '#f04030';
       ctx.fillRect(s.x - bw / 2, s.y, bw * e.hpFrac, 3);
       if (e.kind === 'unit' && e.rank > 0) { ctx.fillStyle = '#ffd24a'; ctx.fillText(e.rank > 1 ? '★★' : '★', s.x + bw / 2 + 2, s.y + 5); }
+    }
+    // Bridge repair progress above the hut, only while the viewer can see it.
+    for (const b of frame.bridges) {
+      if (!b.job) continue;
+      const hut = b.huts[0];
+      const hx = (hut % this.game.map.w) + 0.5, hz = Math.floor(hut / this.game.map.w) + 0.5;
+      const s = this.worldToScreen(hx, this.groundAt(hx, hz) + 1.1, hz);
+      if (s.behind) continue;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(s.x - 21, s.y - 1, 42, 6);
+      ctx.fillStyle = '#e8c040'; ctx.fillRect(s.x - 20, s.y, 40 * b.job.progress, 4);
     }
     const now = performance.now();
     this.markers = this.markers.filter(m => m.until > now);

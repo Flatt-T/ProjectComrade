@@ -3,6 +3,7 @@
 export * from './core.js';
 export * from './rules.js';
 export * from './map.js';
+export * from './bridges.js';
 export * from './path.js';
 export * from './game.js';
 export * from './session.js';

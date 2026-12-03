@@ -14,6 +14,7 @@
 import { LEPTONS } from '../../fusion/src/core.js';
 import type { Entity, Game } from '../../fusion/src/game.js';
 import type { UnitKind } from '../../fusion/src/rules.js';
+import { BRIDGE_V1, type SpanCondition, spanCondition } from '../../fusion/src/bridges.js';
 
 export type Relation = 'own' | 'ally' | 'enemy' | 'neutral';
 export type Layer = 'ground' | 'water' | 'air';
@@ -51,7 +52,21 @@ export interface EntityViewV1 {
   readonly rank: number;
   /** Tick the entity was created, for spawn/placement presentation. */
   readonly born: number;
+  /** Ground unit standing on an intact bridge deck (drawn at deck height). */
+  readonly onDeck: boolean;
   readonly tags: readonly string[];
+}
+
+export interface BridgeViewV1 {
+  readonly id: number;
+  readonly axis: 'x' | 'y';
+  /** Deck surface height in cells. */
+  readonly deckHeight: number;
+  readonly spans: readonly { readonly cells: readonly number[]; readonly condition: SpanCondition; readonly hpFrac: number }[];
+  readonly huts: readonly number[];
+  readonly ends: readonly number[];
+  /** Repair job progress 0..1, shown only while the viewer can see a hut. */
+  readonly job: { readonly progress: number; readonly owner: number } | null;
 }
 
 export interface ProjectileViewV1 {
@@ -86,6 +101,8 @@ export interface RenderFrameV1 {
   readonly entities: readonly EntityViewV1[];
   readonly projectiles: readonly ProjectileViewV1[];
   readonly effects: readonly EffectViewV1[];
+  /** F3D bridges (live state; the renderer keeps last-known state under fog). */
+  readonly bridges: readonly BridgeViewV1[];
   /** Per cell: 0 unexplored, 1 explored (fogged), 2 visible. Null = no fog (observer). */
   readonly fog: Uint8Array | null;
 }
@@ -95,10 +112,10 @@ export interface MapViewV1 {
   readonly w: number;
   readonly h: number;
   /**
-   * View heights in cells. These encode only what the rules already make true:
-   * open water sits below the shore and impassable rock stands above the ground
-   * (both are real movement blockers). Ordinary ground is level — the current
-   * simulation has no elevation, so the view invents no height advantage.
+   * View heights in cells. These encode only what the rules make true: open
+   * water below the shore, impassable rock above the ground, and the map's
+   * authoritative elevation levels (ENG-019) where it has them. Maps without
+   * elevation stay level — the view invents no height advantage.
    */
   readonly heights: Float32Array;
   /** RGB per cell. */
@@ -113,6 +130,12 @@ export interface MapViewV1 {
 export const WATER_HEIGHT = -0.32;
 export const ROCK_HEIGHT = 0.7;
 export const WATER_SURFACE = -0.12;
+/** View height of one authoritative elevation level, in cells. */
+export const LEVEL_HEIGHT = 0.7;
+/** A bridge deck stands this far above its banks' level. */
+export const DECK_LIFT = 0.28;
+
+export function deckHeightFor(level: number): number { return level * LEVEL_HEIGHT + DECK_LIFT; }
 
 const NEUTRAL = '#a8a8a0';
 
@@ -150,8 +173,10 @@ export function buildMapView(game: Game): MapViewV1 {
     const mix = (game.map.decor[i] & 255) / 255 * 0.55;
     for (let k = 0; k < 3; k++) colors[i * 3 + k] = Math.round(a[k] * (1 - mix) + b[k] * mix);
     if (game.map.concrete[i]) for (let k = 0; k < 3; k++) colors[i * 3 + k] = Math.round(colors[i * 3 + k] * 0.4 + 150 * 0.6);
+    const lv = game.map.height && !game.map.deck?.[i] ? game.map.height[i] * LEVEL_HEIGHT : 0;
     if (t.water) { water[i] = 1; heights[i] = WATER_HEIGHT; }
-    else if (!t.foot && !t.vehicle) { blocked[i] = 1; heights[i] = ROCK_HEIGHT; }
+    else if (!t.foot && !t.vehicle) { blocked[i] = 1; heights[i] = ROCK_HEIGHT + lv; }
+    else heights[i] = lv;
     const kind = game.map.resKind[i];
     if (kind && game.map.res[i] > 0) {
       const cap = Math.max(1, game.map.resCap[i] || game.map.res[i]);
@@ -159,6 +184,21 @@ export function buildMapView(game: Game): MapViewV1 {
       const c = resCol[kind - 1] ?? [200, 200, 80];
       resourceColors.set(c, i * 3);
     }
+  }
+  // Cliff faces read as rock: any cell beside a drop of two or more levels (a
+  // real movement barrier) is tinted, so impassable edges are visible.
+  const lv = game.map.height;
+  if (lv) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (game.map.deck?.[i] || water[i]) continue;
+    let cliff = false;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const j = ny * w + nx;
+      if (!water[j] && !game.map.deck?.[j] && Math.abs(lv[j] - lv[i]) >= 2) { cliff = true; break; }
+    }
+    if (cliff) { colors[i * 3] = Math.round(colors[i * 3] * 0.35 + 96 * 0.65); colors[i * 3 + 1] = Math.round(colors[i * 3 + 1] * 0.35 + 84 * 0.65); colors[i * 3 + 2] = Math.round(colors[i * 3 + 2] * 0.35 + 70 * 0.65); }
   }
   return { w, h, heights, colors, water, blocked, resources, resourceColors };
 }
@@ -179,6 +219,12 @@ export function revealedTo(game: Game, viewer: number, e: Entity): boolean {
   if (!p.visible[cell]) return false;
   // Allied units are shared; a disguised enemy stays hidden (the 2D view draws a decoy).
   return !(e.disguised && game.isEnemy(viewer, e.owner));
+}
+
+/** The intact deck span an entity stands on, if any. */
+function deckOf(game: Game, e: Entity): number {
+  const d = game.map.deck?.[game.cellOf(e)] ?? 0;
+  return d && game.map.spanUp![d - 1] ? d : 0;
 }
 
 export interface FrameOptions {
@@ -220,6 +266,7 @@ export function buildRenderFrame(game: Game, viewer: number, opts: FrameOptions 
       hasWeapon: !!(unit?.weapon ?? sdef?.weapon),
       harvester: !!unit?.harvester,
       rank: e.rank, born: e.born,
+      onDeck: !!deckOf(game, e) && unitKind !== 'aircraft' && unitKind !== 'naval',
       tags: Object.freeze(tags),
     }));
   }
@@ -241,6 +288,23 @@ export function buildRenderFrame(game: Game, viewer: number, opts: FrameOptions 
       t: fx.dur > 0 ? age / fx.dur : 1, color: fx.color ?? null,
     }));
   }
+  const bridges: BridgeViewV1[] = [];
+  for (const layout of game.map.bridges ?? []) {
+    const st = game.bridges[layout.id];
+    if (!st) continue;
+    // A player always follows their own repair job; others only while they can see a hut.
+    const seesHut = observer || !pl || st.job?.owner === viewer || layout.huts.some(h => pl.visible[h]);
+    bridges.push(Object.freeze({
+      id: layout.id, axis: layout.axis, deckHeight: deckHeightFor(layout.level),
+      spans: Object.freeze(layout.spans.map((sp, k) => Object.freeze({
+        cells: Object.freeze([...sp.cells]), condition: spanCondition(st, k), hpFrac: Math.max(0, st.spans[k]) / BRIDGE_V1.spanHp,
+      }))),
+      huts: Object.freeze([...layout.huts]), ends: Object.freeze([...layout.ends]),
+      job: st.job && seesHut ? Object.freeze({
+        progress: Math.max(0, Math.min(1, (game.tick - st.job.startTick) / Math.max(1, st.job.endTick - st.job.startTick))), owner: st.job.owner,
+      }) : null,
+    }));
+  }
   let fog: Uint8Array | null = null;
   if (!observer && pl) {
     fog = new Uint8Array(game.map.w * game.map.h);
@@ -249,6 +313,7 @@ export function buildRenderFrame(game: Game, viewer: number, opts: FrameOptions 
   return Object.freeze({
     schemaVersion: 1, tick: game.tick, digest: game.checksum(), visibilityMode: 'legacy-full-sim',
     viewer, mapRevision: mapRevision(game),
-    entities: Object.freeze(entities), projectiles: Object.freeze(projectiles), effects: Object.freeze(effects), fog,
+    entities: Object.freeze(entities), projectiles: Object.freeze(projectiles), effects: Object.freeze(effects),
+    bridges: Object.freeze(bridges), fog,
   } as const);
 }
