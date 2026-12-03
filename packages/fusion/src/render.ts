@@ -12,6 +12,7 @@ import { ArtStyle, FLYING, ROTATING_DEFENCES, WALKER_GAIT, buildingMesh, crateMe
 import { ClassicArt, artPackFor, drawTileFrame, paintClassicTerrain } from './art/classic.js';
 import { concreteTile, materials, paintTerrain, spiceSprite } from './art/terrain.js';
 import { spanCondition } from './bridges.js';
+import { worldTerrainAt } from './worldgen.js';
 
 export interface Camera { x: number; y: number; zoom: number }
 export interface Ghost { item: string; x: number; y: number }
@@ -193,6 +194,7 @@ export class FusionRenderer {
     const jx = this.shake ? (Math.random() - 0.5) * this.shake : 0, jy = this.shake ? (Math.random() - 0.5) * this.shake : 0;
     ctx.setTransform(z, 0, 0, z, (-this.camera.x + jx) * z, (-this.camera.y + jy) * z);
     ctx.imageSmoothingEnabled = true;
+    this.drawBeyond();
     ctx.drawImage(this.terrain, 0, 0);
     const view = this.visibleCells();
     this.drawConcrete(view);
@@ -440,6 +442,37 @@ export class FusionRenderer {
     ctx.beginPath();
     pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
     ctx.closePath();
+  }
+
+  /**
+   * THU-2943 seamless world: the land just past this region's edges, from the
+   * shared world field every region agrees on, drawn dim so the world visibly
+   * continues. Public terrain only; nothing of neighbouring regions' units.
+   */
+  private drawBeyond() {
+    const spec = this.game.worldgenSpec;
+    if (!spec?.world) return;
+    const { ctx } = this;
+    const { w, h } = this.game.map;
+    const z = this.camera.zoom;
+    const corners = [[0, 0], [this.canvas.width, 0], [0, this.canvas.height], [this.canvas.width, this.canvas.height]]
+      .map(([sx, sy]) => this.unproject(sx / z + this.camera.x, sy / z + this.camera.y));
+    const M = 16;
+    const minX = Math.max(-M, Math.floor(Math.min(...corners.map(c => c.cx))) - 1);
+    const maxX = Math.min(w + M - 1, Math.ceil(Math.max(...corners.map(c => c.cx))) + 1);
+    const minY = Math.max(-M, Math.floor(Math.min(...corners.map(c => c.cy))) - 1);
+    const maxY = Math.min(h + M - 1, Math.ceil(Math.max(...corners.map(c => c.cy))) + 1);
+    const mats = materials(this.game.pack);
+    for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
+      if (x >= 0 && y >= 0 && x < w && y < h) continue;
+      const t = worldTerrainAt(this.game.pack, spec, spec.world.ox + x, spec.world.oy + y);
+      const [r, g, b] = mats[t]?.base ?? [80, 90, 70];
+      const out = Math.max(-x, -y, x - (w - 1), y - (h - 1));
+      const fade = 0.5 * (1 - Math.min(1, (out - 1) / M));
+      ctx.fillStyle = `rgb(${Math.round(r * fade)},${Math.round(g * fade)},${Math.round(b * fade)})`;
+      this.cellQuad(x, y);
+      ctx.fill();
+    }
   }
 
   /** F3D elevation in the 2D view: raised ground is lighter, cliff edges are dark lines. */

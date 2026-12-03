@@ -5,6 +5,7 @@
 //   /f3d.html?pack=<fusion id>&seed=7&players=4&speed=300&viewer=-1
 import { FUSIONS, Game, LocalSession, PACKS, WORLDGEN_DEFAULT, worldgenSpecFor } from '../../../packages/fusion/src/index';
 import { FusionRenderer3D } from '../../../packages/fusion-renderer-3d/src/renderer';
+import { FusionRenderer } from '../../../packages/fusion/src/render';
 
 const q = new URLSearchParams(location.search);
 const pack = FUSIONS.find(f => f.id === q.get('pack')) ?? FUSIONS[0];
@@ -32,7 +33,10 @@ const game = seamless
 const canvas = document.querySelector<HTMLCanvasElement>('canvas.overlay')!;
 const stage = document.getElementById('stage')!;
 const hud = document.getElementById('hud')!;
-const renderer = new FusionRenderer3D(canvas, game, Math.max(0, viewer), { observer: viewer < 0 });
+// ?r=2d draws with the Canvas2D renderer instead (same surface).
+const renderer = q.get('r') === '2d'
+  ? Object.assign(new FusionRenderer(canvas, game, Math.max(0, viewer)), { stats: () => ({ calls: 0, triangles: 0, geometries: 0, textures: 0 }), lastFrame: null as { entities: unknown[] } | null })
+  : new FusionRenderer3D(canvas, game, Math.max(0, viewer), { observer: viewer < 0 });
 const session = new LocalSession(game, 0, speed);
 const start = game.mapPreset.starts[Math.max(0, viewer)] ?? game.mapPreset.starts[0];
 renderer.centerOn(start.x, start.y);
