@@ -8,6 +8,7 @@ import {
   Entity, Game, PACKS, QueueKind, WORLD_PACK_ID, registryPacks, restoreGame,
 } from '../../../packages/fusion/src/index';
 import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
+import { type ViewControl, createBattleView, preferredView, savePreferredView, webglAvailable } from './view3d';
 import { MmoConnection, PersistentSession, SnapshotState } from './mmo';
 import { MASHUP_SLOT_IDS, mmoEntityId } from '@comrade/contracts';
 import type {
@@ -96,6 +97,16 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
   // transition; the panel shows live remaining hours from the durable record.
   const [prot, setProt] = useState<MmoProtectionResponse | null>(null);
   const [showShield, setShowShield] = useState(false);
+  const [gl] = useState(webglAvailable);
+  const [view3d, setView3d] = useState(() => gl && preferredView() === '3d');
+  const viewCtl = useRef<ViewControl | null>(null);
+  const toggleView = async () => {
+    const ctl = viewCtl.current; if (!ctl) return;
+    const mode = await ctl.setMode(ctl.mode === '3d' ? '2d' : '3d');
+    if (viewCtl.current !== ctl) return;
+    savePreferredView(mode);
+    setView3d(mode === '3d');
+  };
   const [shieldCustom, setShieldCustom] = useState('');
   // PW13: barter inbox/outbox — offers are authored via the wire protocol;
   // this panel answers, cancels and lists them.
@@ -157,7 +168,14 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
           game = restoreGame(state.snapshot, registryPacks());
         } catch { flash('Could not restore region state'); return; }
         // A fresh snapshot replaces the whole rig: it is the authoritative baseline.
-        renderer = new FusionRenderer(canvas.current!, game, slot);
+        // The old view (and any GPU resources) goes with the old baseline.
+        viewCtl.current?.dispose();
+        {
+          const made = createBattleView(canvas.current!, game, slot, gl ? (viewCtl.current?.mode ?? preferredView()) : '2d');
+          renderer = made.view;
+          viewCtl.current = made.control;
+          void made.ready.then(m => { if (viewCtl.current === made.control) setView3d(m === '3d'); });
+        }
         session = new PersistentSession(game, slot, conn, regionId);
         rig.current = { game, session, renderer };
         // Read-only handle for beta scenario tooling: exposes the live rig so an
@@ -393,6 +411,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
       else if (key === 'r') { mode.current = 'repair'; setModeView('repair'); }
       else if (key === 'v') { mode.current = 'sell'; setModeView('sell'); }
       else if (ev.key === 'Escape') { mode.current = 'normal'; setModeView('normal'); placing.current = null; superId.current = 0; renderer.selected = new Set(); }
+      else if (ev.key === 'F3') { ev.preventDefault(); void toggleView(); }
     };
     const keyup = (ev: KeyboardEvent) => keys.current.delete(ev.key);
     window.addEventListener('keydown', keydown);
@@ -403,6 +422,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
       offNotes();
       window.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup);
       session?.dispose(); conn.close(); rig.current = null;
+      viewCtl.current?.dispose(); viewCtl.current = null;
       window.clearInterval(protTimer);
       window.clearInterval(offersTimer);
       window.clearInterval(worldTimer);
@@ -927,6 +947,10 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         </button>
         <button className="notify-bell" onClick={() => setShowAlliance(v => !v)} title="Alliance">
           {'\u2691'}{alliance?.invites.length ? ' •' : ''}
+        </button>
+        <button className={`notify-bell${view3d ? ' on' : ''}`} disabled={!gl} onClick={() => void toggleView()} aria-pressed={view3d}
+          title={gl ? 'Switch between the 2D and 3D world view (F3). In 3D: [ and ] rotate, backslash resets north.' : '3D needs WebGL2, which this browser has not enabled'}>
+          {view3d ? '3D' : '2D'}
         </button>
         <button className="notify-bell" onClick={() => setShowTransfer(v => !v)} title="Region transfer">
           {'\u27A1'}{transfers && transfers.transfers.length ? ' •' : ''}

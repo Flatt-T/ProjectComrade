@@ -5,6 +5,7 @@ import {
   TICKS_PER_SECOND, composeMashup, mashupMap, wholePackLoadout,
 } from '../../../packages/fusion/src/index';
 import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
+import { type ViewControl, createBattleView, preferredView, savePreferredView, webglAvailable } from './view3d';
 import type { RoomConnection } from './net';
 import TechTree from './TechTree';
 import { enterBattleHelp, helpAvailable, helpOpen, toggleHelp, typingIn } from './help';
@@ -110,6 +111,16 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
   const [modeView, setModeView] = useState<Mode>('normal');
   const [help, setHelp] = useState(false);
   const [tree, setTree] = useState(false);
+  const [gl] = useState(webglAvailable);
+  const [view3d, setView3d] = useState(() => gl && preferredView() === '3d');
+  const viewCtl = useRef<ViewControl | null>(null);
+  const toggleView = async () => {
+    const ctl = viewCtl.current; if (!ctl) return;
+    const mode = await ctl.setMode(ctl.mode === '3d' ? '2d' : '3d');
+    if (viewCtl.current !== ctl) return;
+    savePreferredView(mode);
+    setView3d(mode === '3d');
+  };
   /** Phones and tablets: full-screen landscape, gestures, and the sidebar in a drawer. */
   const [touch] = useState(isTouchDevice);
   const touchRef = useRef(touch);
@@ -172,7 +183,9 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
     // A reconnected commander must not order the turns the relay already held open.
     session.heldUntil = conn.heldUntil;
     conn.heldUntil = undefined;
-    const renderer = new FusionRenderer(canvas.current!, game, slot);
+    const { view: renderer, control: viewControl, ready: viewReady } = createBattleView(canvas.current!, game, slot, gl ? preferredView() : '2d');
+    viewCtl.current = viewControl;
+    void viewReady.then(m => { if (viewCtl.current === viewControl) setView3d(m === '3d'); });
     rig.current = { game, session, renderer };
     const leaveHelp = enterBattleHelp();
     const sfx = new FusionAudio(game, slot, loadAudioSettings());
@@ -404,6 +417,7 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
       else if (ev.key === 'Escape') { setMode('normal'); renderer.selected = new Set(); }
       else if (ev.key === '?' || ev.key === 'F1') { ev.preventDefault(); setHelp(v => !v); }
       else if (ev.key === 'F2') { ev.preventDefault(); setTree(v => !v); }
+      else if (ev.key === 'F3') { ev.preventDefault(); void toggleView(); }
       else if (key === 'm') changeSound({ muted: !loadAudioSettings().muted });
     };
     const keyup = (ev: KeyboardEvent) => keys.current.delete(ev.key);
@@ -416,6 +430,7 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
       setMatchSnapshot(null); recordEvent('match-end', { tick: game.tick });
       window.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup);
       delete window.comradeFusion;
+      viewControl.dispose(); viewCtl.current = null;
     };
   }, []);
 
@@ -829,7 +844,7 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
         <p><b>Ctrl</b>+click force-fire (any target, or ground) · <b>Alt</b>+click force-move</p>
         <p><b>Ctrl+1–9</b> create team · <b>1–9</b> select (twice: centre) · <b>Shift+1–9</b> add team to selection · <b>Alt+1–9</b> add selection to team</p>
         <p><b>T</b> same type (twice: whole map) · <b>P</b> all combat units · <b>G</b> guard · <b>X</b> scatter · <b>S</b> stop · <b>D</b> deploy · <b>A</b> attack-move</p>
-        <p><b>H</b> home · <b>Space</b> last alert · <b>Esc</b> cancel · <b>F1</b> this card · <b>F2</b> tech tree · <b>M</b> mute</p>
+        <p><b>H</b> home · <b>Space</b> last alert · <b>Esc</b> cancel · <b>F1</b> this card · <b>F2</b> tech tree · <b>F3</b> 2D/3D view · <b>[</b> <b>]</b> rotate 3D · <b>M</b> mute</p>
         <p><b>Click a selected MCV</b> to deploy · <b>Wheel</b> zoom · <b>Arrows / screen edge</b> scroll</p>
         <p><b>Engineer</b> on a building: capture (enemy) or repair (own) · <b>Spy</b>: infiltrate · <b>Damaged vehicle</b> on a repair pad: repair · <b>Aircraft</b> on an airfield: rearm · <b>Units</b> on your transport: board (<b>D</b> unloads)</p>
         <p><b>D</b> also digs in G.I.s, sets up Desolators and starts Thumpers · <b>Chronosphere</b>: pick the area, then the destination</p>
@@ -890,6 +905,8 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
         <button className={modeView === 'repair' ? 'on' : ''} onClick={() => setMode(modeView === 'repair' ? 'normal' : 'repair')}>REPAIR</button>
         <button onClick={() => setHelp(v => !v)}>KEYS</button>
         <button className={tree ? 'on' : ''} onClick={() => setTree(v => !v)}>TECH</button>
+        <button className={view3d ? 'on' : ''} disabled={!gl} onClick={() => void toggleView()} aria-pressed={view3d}
+          title={gl ? 'Switch between the 2D and 3D battlefield (F3). In 3D: [ and ] rotate, backslash resets north.' : '3D needs WebGL2, which this browser has not enabled'}>{view3d ? '3D VIEW' : '2D VIEW'}</button>
       </div>
       <div className="fusion-sound">
         <button className={sound.muted ? 'on' : ''} onClick={() => { changeSound({ muted: !sound.muted }); audio.current?.resume(); if (sound.muted) setTimeout(() => audio.current?.ui('click'), 60); }} aria-pressed={sound.muted}>{sound.muted ? 'SOUND OFF' : ui?.soundLocked ? 'SOUND: CLICK' : 'SOUND ON'}</button>
