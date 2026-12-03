@@ -3,7 +3,7 @@
 // local all-AI match through the same renderer the battle screens use and
 // records frame-time percentiles and renderer counters.
 //   /f3d.html?pack=<fusion id>&seed=7&players=4&speed=300&viewer=-1
-import { FUSIONS, Game, LocalSession } from '../../../packages/fusion/src/index';
+import { FUSIONS, Game, LocalSession, PACKS, WORLDGEN_DEFAULT, worldgenSpecFor } from '../../../packages/fusion/src/index';
 import { FusionRenderer3D } from '../../../packages/fusion-renderer-3d/src/renderer';
 
 const q = new URLSearchParams(location.search);
@@ -14,12 +14,21 @@ const viewer = Number(q.get('viewer') ?? -1);
 const speed = Number(q.get('speed') ?? 300);
 const mapId = q.get('map') ?? pack.maps.find(m => (m.starts?.length ?? 2) >= count)?.id ?? pack.maps[0].id;
 
-const game = new Game({
-  pack, mapId, seed,
-  players: Array.from({ length: count }, (_, i) => ({
-    name: `AI ${i + 1}`, faction: pack.factions[i % pack.factions.length].id, ai: true,
-  })),
-});
+// ?seamless=1: a frontier region at a world offset (THU-2943), to see the land beyond its edges.
+const seamless = q.get('seamless') === '1';
+const td = PACKS.td;
+const game = seamless
+  ? new Game({
+    pack: td, mapId: 'worldgen', seed,
+    worldgen: worldgenSpecFor(td, WORLDGEN_DEFAULT, seed, { seed: 4242, ox: 96, oy: 0 }),
+    players: [0, 1].map(i => ({ name: `AI ${i + 1}`, faction: td.factions[i % td.factions.length].id, ai: true })),
+  })
+  : new Game({
+    pack, mapId, seed,
+    players: Array.from({ length: count }, (_, i) => ({
+      name: `AI ${i + 1}`, faction: pack.factions[i % pack.factions.length].id, ai: true,
+    })),
+  });
 const canvas = document.querySelector<HTMLCanvasElement>('canvas.overlay')!;
 const stage = document.getElementById('stage')!;
 const hud = document.getElementById('hud')!;
