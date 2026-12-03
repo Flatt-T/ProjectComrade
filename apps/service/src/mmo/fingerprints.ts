@@ -72,6 +72,14 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // THU-2943 seamless terrain: worldgen samples a shared world field for
+    // specs with a world offset (absent on every earlier spec). Engine-compat
+    // runs against d762…: genesis and resume IDENTICAL on all three scenarios.
+    artifact: 'f8532fc8698bbd0f1684aa01027be777cedd2f1c079356254413de39baff8fc7',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {
@@ -107,7 +115,9 @@ export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile):
   // them. Legacy regions hash exactly as before; a build that predates bridges
   // computes a different digest for a bridged region and refuses to start it
   // (fail closed) instead of regenerating its map without the bridges.
-  const capabilities = spec.worldgen?.bridges ? { capabilities: ['fusion-bridge-v1'] } : {};
+  // THU-2943: a seamless region likewise pins the shared-terrain capability.
+  const caps = [...(spec.worldgen?.bridges ? ['fusion-bridge-v1'] : []), ...(spec.worldgen?.world ? ['seamless-terrain-v1'] : [])];
+  const capabilities = caps.length ? { capabilities: caps } : {};
   const worldgen = sha256(canonicalize({
     mapId: spec.mapId, seed: spec.seed, worldgen: spec.worldgen ?? null,
     credits: spec.credits ?? null, techLevel: spec.techLevel ?? null, worms: spec.worms ?? null,

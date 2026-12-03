@@ -19,6 +19,7 @@ import {
   WATER_SURFACE, buildMapView, buildRenderFrame, cellAt, clampOrbit, deckHeightFor, eyeOf, facingYaw, hexRgb, screenAxes,
 } from '../../fusion-view/src/index.js';
 import type { SpanCondition } from '../../fusion/src/bridges.js';
+import { worldTerrainAt } from '../../fusion/src/worldgen.js';
 
 export interface Camera { x: number; y: number; zoom: number }
 export interface Ghost { item: string; x: number; y: number }
@@ -111,6 +112,7 @@ export class FusionRenderer3D {
   private mapView!: MapViewV1;
   private mapRev = -1;
   private vtxH: Float32Array | null = null;
+  private beyond: THREE.Mesh | null = null;
   private terrain!: THREE.Mesh;
   private terrainGeo!: THREE.BufferGeometry;
   private colorTex!: THREE.DataTexture;
@@ -399,8 +401,47 @@ export class FusionRenderer3D {
     this.scene.add(this.water);
     this.water.scale.set(w, 1, h);
     this.water.position.set(w / 2, WATER_SURFACE, h / 2);
+    this.buildBeyond();
     // Bridges are terrain infrastructure: the same fog shading applies to them.
     for (const k of ['bridgeDeck', 'rail', 'pier', 'hut', 'hutRoof']) this.applyFog(this.parts[k].mesh.material as THREE.Material, w, h);
+  }
+
+  /**
+   * THU-2943 seamless world: the land just beyond this region's edges, sampled
+   * from the shared world field every region agrees on, drawn dim and distant
+   * so the world visibly continues past the border. Public terrain only: no
+   * neighbour units or structures are revealed.
+   */
+  private buildBeyond() {
+    if (this.beyond) { this.scene.remove(this.beyond); this.beyond.geometry.dispose(); (this.beyond.material as THREE.Material).dispose(); this.beyond = null; }
+    const spec = this.game.worldgenSpec;
+    if (!spec?.world) return;
+    const { w, h } = this.game.map;
+    const M = 16;
+    const pos: number[] = [], col: number[] = [];
+    const colours = this.game.pack.terrains.map(t => new THREE.Color(t.color));
+    const heightOf = (t: number) => (this.game.pack.terrains[t]?.water ? -0.32 : 0);
+    const tAt = (x: number, y: number) => worldTerrainAt(this.game.pack, spec, spec.world!.ox + x, spec.world!.oy + y);
+    for (let y = -M; y < h + M; y++) for (let x = -M; x < w + M; x++) {
+      if (x >= 0 && y >= 0 && x < w && y < h) continue;
+      const t = tAt(x, y);
+      const c = colours[t] ?? new THREE.Color(0x556644);
+      const fade = 0.55 * (1 - Math.min(1, Math.max(0, Math.max(-x, -y, x - (w - 1), y - (h - 1)) - 1) / M));
+      const y0 = heightOf(t);
+      // Same winding as the terrain mesh (counter-clockwise from above, normals up).
+      const quad = [[x, y], [x, y + 1], [x + 1, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
+      for (const [qx, qy] of quad) {
+        pos.push(qx, y0, qy);
+        col.push(c.r * fade, c.g * fade, c.b * fade);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.computeVertexNormals();
+    this.beyond = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    this.beyond.receiveShadow = true;
+    this.scene.add(this.beyond);
   }
 
   /**
@@ -786,6 +827,7 @@ export class FusionRenderer3D {
     this.terrainGeo?.dispose(); this.colorTex?.dispose(); this.fogTex?.dispose();
     this.ghostMesh.geometry.dispose(); (this.ghostMesh.material as THREE.Material).dispose();
     if (this.water) { this.water.geometry.dispose(); (this.water.material as THREE.Material).dispose(); }
+    if (this.beyond) { this.beyond.geometry.dispose(); (this.beyond.material as THREE.Material).dispose(); }
     this.renderer?.dispose();
     this.renderer?.forceContextLoss?.();
     this.gl.remove();

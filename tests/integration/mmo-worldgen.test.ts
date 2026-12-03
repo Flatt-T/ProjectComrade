@@ -12,6 +12,7 @@ import { submitCommand, journalTail } from '../../apps/service/src/mmo/commands.
 import { RegionRunner } from '../../apps/service/src/mmo/runner.js';
 import { createWorldHandler } from '../../apps/service/src/mmo/world.js';
 import { FRONTIER_BRIDGES, ensureSpawnRegion } from '../../apps/service/src/mmo/spawn.js';
+import { worldSeedFor } from '../../apps/service/src/mmo/layout.js';
 import { WORLDGEN_VERSION, isWater, passable, buildableTerrain, worldPack } from '../../packages/fusion/src/index';
 import {
   MMO_RULESET_ID, MMO_RULESET_VERSION, PERSISTENT_RULES_V1,
@@ -110,6 +111,10 @@ describeDb('mmo frontier worldgen (real PostgreSQL + real Fusion sim)', () => {
     expect(seed.worldgen?.rejected.length).toBeGreaterThanOrEqual(0);
     // F3D: new frontier regions pin their bridge count in their own spec.
     expect(seed.sim?.worldgen?.bridges).toBe(FRONTIER_BRIDGES);
+    // THU-2943: the region samples the shared world field at its layout tile.
+    const tile = await mmoOne<{ tile_x: number; tile_y: number; kind: string }>('select tile_x, tile_y, kind from world_tile where region_id = $1', [region.region_id]);
+    expect(tile?.kind).toBe('contiguous');
+    expect(seed.sim?.worldgen?.world).toEqual({ seed: worldSeedFor(worldId), ox: tile!.tile_x * RULES.worldgen!.width, oy: tile!.tile_y * RULES.worldgen!.height });
   });
 
   it('boots the generated map on the runner and settles a newcomer onto viable land', async () => {

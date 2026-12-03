@@ -7,8 +7,14 @@
 // are kept byte-for-byte and embedded as `legacy` tiles (islands); regions
 // created afterwards are `contiguous` tiles. Tiles are allocated on a
 // deterministic outward spiral from (0, 0), under a per-world advisory lock.
+import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { mmoOne, mmoQuery, mmoTransaction } from './db.js';
+
+/** The world's shared terrain seed: stable per world, so every region samples one field. */
+export function worldSeedFor(worldId: string): number {
+  return parseInt(createHash('sha256').update(`comrade-world:${worldId}`).digest('hex').slice(0, 8), 16) | 0;
+}
 
 export type Edge = 'north' | 'south' | 'east' | 'west';
 export interface WorldTile { world_id: string; region_id: string; tile_x: number; tile_y: number; kind: 'legacy' | 'contiguous' }
@@ -62,6 +68,32 @@ export async function ensureWorldLayout(worldId: string): Promise<void> {
       `select r.region_id from region r left join world_tile t on t.region_id = r.region_id
         where r.world_id = $1 and t.region_id is null order by r.created_at, r.region_id`, [worldId])).rows;
     for (const r of missing) await allocate(tx, worldId, r.region_id, 'legacy');
+  });
+}
+
+/**
+ * Reserve the next free tile and create a region on it in one critical
+ * section: the per-world lock is held while `create` builds the region (its
+ * worldgen needs the tile offset), so two spawns can never take one tile.
+ */
+export async function createInNextTile<T>(
+  worldId: string, create: (tile: { x: number; y: number }) => Promise<{ regionId: string; result: T }>,
+): Promise<T> {
+  return mmoTransaction(async tx => {
+    await lockWorld(tx, worldId);
+    const missing = (await tx.query<{ region_id: string }>(
+      `select r.region_id from region r left join world_tile t on t.region_id = r.region_id
+        where r.world_id = $1 and t.region_id is null order by r.created_at, r.region_id`, [worldId])).rows;
+    for (const r of missing) await allocate(tx, worldId, r.region_id, 'legacy');
+    const taken = new Set((await tx.query<{ tile_x: number; tile_y: number }>(
+      'select tile_x, tile_y from world_tile where world_id = $1', [worldId])).rows.map(r => `${r.tile_x},${r.tile_y}`));
+    let n = 0;
+    while (taken.has(spiralCell(n).join(','))) n++;
+    const [x, y] = spiralCell(n);
+    const { regionId, result } = await create({ x, y });
+    await tx.query(`insert into world_tile (world_id, region_id, tile_x, tile_y, kind) values ($1, $2, $3, $4, 'contiguous')`,
+      [worldId, regionId, x, y]);
+    return result;
   });
 }
 
