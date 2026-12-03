@@ -196,7 +196,7 @@ interface TransferArrival {
 
 const SIM_ACTIONS = new Set([
   'move', 'attackMove', 'attack', 'fireAt', 'guard', 'scatter', 'stop', 'deploy',
-  'harvest', 'enter', 'build', 'cancel', 'place', 'repair', 'rally', 'super',
+  'harvest', 'enter', 'repairBridge', 'build', 'cancel', 'place', 'repair', 'rally', 'super',
 ]);
 
 export class RegionRunner {
@@ -1560,8 +1560,46 @@ export class RegionRunner {
   private async drainGameEvents(): Promise<void> {
     const g = this.game;
     if (!g || this.epoch === undefined || !this.region?.world_id) {
-      if (g) { g.siteEvents.length = 0; g.salvageEvents.length = 0; g.departEvents.length = 0; }
+      if (g) { g.siteEvents.length = 0; g.salvageEvents.length = 0; g.departEvents.length = 0; g.bridgeEvents.length = 0; }
       return;
+    }
+    // F3D bridges: collapses, repair jobs and reserved-refuge transactions are
+    // deterministic results of journaled inputs; record them for audit.
+    const bridgeEvents = g.bridgeEvents.splice(0);
+    const durable: { ev: typeof bridgeEvents[number]; entityId: string; playerId?: string }[] = [];
+    for (const ev of bridgeEvents) {
+      const playerId = ev.owner !== undefined && ev.owner >= 0 ? [...this.slotByPlayer].find(([, s]) => s === ev.owner)?.[0] : undefined;
+      const ent = ev.entity !== undefined ? g.entities.get(ev.entity) : undefined;
+      const entityId = ev.entity !== undefined ? (ent?.durableId || mmoEntityId(this.opts.regionId, ev.entity)) : undefined;
+      this.opts.log(ev.kind === 'recoveryEscalated' ? 'bridge-support-loss-escalated' : 'bridge-event',
+        { regionId: this.opts.regionId, ...ev, ...(playerId ? { playerId } : {}), ...(entityId ? { entityId } : {}) });
+      if (entityId && (ev.kind === 'supportLoss' || ev.kind === 'supportLossResolved' || ev.kind === 'recoveryEscalated')) {
+        durable.push({ ev, entityId, playerId });
+      }
+    }
+    // Rule 7: support loss is recorded durably, under the region fence, until resolved.
+    if (durable.length) {
+      await mmoTransaction(async tx => {
+        await assertRegionFence(tx, { regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch! });
+        for (const { ev, entityId, playerId } of durable) {
+          if (ev.kind === 'supportLoss') {
+            await tx.query(
+              `insert into bridge_support_loss (region_id, entity_id, player_id, bridge, since_tick, refuge_tx, state)
+               values ($1, $2, $3, $4, $5, $6, 'RECOVERY_REQUIRED') on conflict do nothing`,
+              [this.opts.regionId, entityId, playerId ?? null, ev.bridge, ev.tick, ev.tx ?? 0]);
+          } else if (ev.kind === 'recoveryEscalated') {
+            await tx.query(
+              `update bridge_support_loss set state = 'ESCALATED', escalated_at = clock_timestamp()
+                where region_id = $1 and entity_id = $2 and state = 'RECOVERY_REQUIRED'`,
+              [this.opts.regionId, entityId]);
+          } else {
+            await tx.query(
+              `update bridge_support_loss set state = 'RESOLVED', resolved_at = clock_timestamp(), resolved_cell = $3
+                where region_id = $1 and entity_id = $2 and state <> 'RESOLVED'`,
+              [this.opts.regionId, entityId, ev.cell ?? null]);
+          }
+        }
+      });
     }
     const siteEvents = g.siteEvents.splice(0);
     const collects = g.salvageEvents.splice(0).filter(e => e.kind === 'collect');
@@ -1947,6 +1985,10 @@ export class RegionRunner {
         const e = ids(a.entityIds as string[]); const target = one(a.targetId as string);
         if (!e || target === null) return null;
         return { t: 'enter', ids: e, target };
+      }
+      case 'repairBridge': {
+        const e = ids(a.entityIds as string[]); if (!e) return null;
+        return { t: 'repairBridge', ids: e, bridge: a.bridge as number };
       }
       case 'build': case 'cancel':
         return { t: action.t, item: a.item as string };

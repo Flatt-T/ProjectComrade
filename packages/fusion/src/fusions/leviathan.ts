@@ -50,12 +50,51 @@ const leviathanIsles: MapPreset = {
   ],
 };
 
+const F = 64;
+
+/**
+ * F3D first-crossing fixture map: a river splits the field, three two-lane
+ * bridges (fusion-bridge-v1) are the only dry crossings, and a raised mesa on
+ * each bank is reached by a single ramp. Ships sail under the bridges.
+ */
+const twinFords: MapPreset = {
+  id: 'twin-fords', name: 'Twin Fords', width: F, height: F, maxPlayers: 4, base: 'clear', roughness: 1,
+  description: 'A river splits the field. Three bridges are the only dry crossings: blow one with ground fire, rebuild it with an Engineer at its hut. Each bank has a mesa reached by one ramp.',
+  starts: [{ x: 9, y: 30 }, { x: 52, y: 30 }, { x: 9, y: 9 }, { x: 52, y: 52 }],
+  features: [
+    { terrain: 'water', shape: 'ridge', x: 31, y: 0, x2: 31, y2: F - 1, r: 2 },
+    { terrain: 'sand', shape: 'ridge', x: 27, y: 0, x2: 27, y2: F - 1, r: 1 },
+    { terrain: 'sand', shape: 'ridge', x: 36, y: 0, x2: 36, y2: F - 1, r: 1 },
+    { terrain: 'trees', shape: 'circle', x: 6, y: 46, r: 3 },
+    { terrain: 'trees', shape: 'circle', x: 56, y: 16, r: 3 },
+    { terrain: 'rough', shape: 'circle', x: 20, y: 58, r: 2 },
+    { terrain: 'rough', shape: 'circle', x: 44, y: 5, r: 2 },
+  ],
+  fields: [
+    { x: 15, y: 39, r: 3, resource: 'ore' },
+    { x: 48, y: 22, r: 3, resource: 'ore' },
+    { x: 18, y: 50, r: 2, resource: 'gems' },
+    { x: 45, y: 12, r: 2, resource: 'gems' },
+  ],
+  elevation: {
+    mesas: [
+      { x: 18, y: 50, r: 4, level: 2, ramps: [{ dx: 1, dy: 0 }] },
+      { x: 45, y: 12, r: 4, level: 2, ramps: [{ dx: -1, dy: 0 }] },
+    ],
+  },
+  bridges: [
+    { x1: 27, y1: 12, x2: 35, y2: 12 },
+    { x1: 27, y1: 30, x2: 35, y2: 30 },
+    { x1: 27, y1: 48, x2: 35, y2: 48 },
+  ],
+};
+
 export const leviathanPack: RulePack = {
   ...ra2Pack,
   id: 'leviathan',
   name: 'Leviathan Isles',
   fidelityNote: 'Fusion: Red Alert 2 forces on a worm-infested archipelago (Dune sandworms in the sea and on the sands). A community fusion on the Comrade Fusion Engine.',
-  maps: [leviathanIsles],
+  maps: [leviathanIsles, twinFords],
   mechanics: {
     ...ra2Pack.mechanics,
     sandworm: { count: 6, speed: 22, sight: 12, damage: 450, appearAfter: 15 * 120, eatChance: 45, habitat: ['water', 'sand'], nearResources: 9 },

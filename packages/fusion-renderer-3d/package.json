@@ -1,0 +1,16 @@
+{
+  "name": "@comrade/fusion-renderer-3d",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Three.js presentation of Fusion RenderFrames (F3D ENG-011..ENG-017).",
+  "scripts": {
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0"
+  }
+}
