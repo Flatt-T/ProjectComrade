@@ -95,9 +95,15 @@ export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile):
   const engine = engineFingerprint();
   const pack = packDigest(spec.packId);
   const rulesHash = sha256(canonicalize(rules));
+  // F3D: a region generated with bridges also pins the capability that reads
+  // them. Legacy regions hash exactly as before; a build that predates bridges
+  // computes a different digest for a bridged region and refuses to start it
+  // (fail closed) instead of regenerating its map without the bridges.
+  const capabilities = spec.worldgen?.bridges ? { capabilities: ['fusion-bridge-v1'] } : {};
   const worldgen = sha256(canonicalize({
     mapId: spec.mapId, seed: spec.seed, worldgen: spec.worldgen ?? null,
     credits: spec.credits ?? null, techLevel: spec.techLevel ?? null, worms: spec.worms ?? null,
+    ...capabilities,
   }));
   const content = sha256([engine, pack, rulesHash, worldgen].join('|'));
   return { v: 1, engine, pack, rules: rulesHash, worldgen, content };
