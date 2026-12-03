@@ -569,3 +569,15 @@ describe('refuge protocol: grants, boarding, fencing and escalation (rules 4 and
   });
 
 });
+
+describe('single-region authoring (ENG-045 / ADR 016)', () => {
+  it('rejects a bridge that reaches the region edge, where cross-region departures happen', () => {
+    const base = PACK.maps.find(m => m.id === 'twin-fords')!;
+    const pack = (bridges: NonNullable<typeof base.bridges>) => ({ ...PACK, maps: [{ ...base, id: 'edge-test', bridges }] });
+    const make = (bridges: NonNullable<typeof base.bridges>) => new Game({ pack: pack(bridges), mapId: 'edge-test', seed: 1, worms: 0, players: [
+      { name: 'A', faction: PACK.factions[0].id, ai: false }, { name: 'B', faction: PACK.factions[1].id, ai: false }] });
+    expect(() => make([{ x1: 27, y1: 0, x2: 35, y2: 0 }])).toThrow(/region edge/);
+    expect(() => make([{ x1: 27, y1: 62, x2: 35, y2: 62 }])).toThrow(/region edge/);
+    expect(() => make([{ x1: 27, y1: 30, x2: 35, y2: 30 }])).not.toThrow();
+  });
+});

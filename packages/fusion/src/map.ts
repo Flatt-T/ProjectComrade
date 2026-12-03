@@ -225,6 +225,19 @@ export function layoutBridges(pack: RulePack, map: MapData, defs: NonNullable<Ma
         huts.push(i);
       }
     }
+    // ENG-045 / ADR 016: a bridge is authored wholly inside one region. Its
+    // deck, ends, approaches and huts keep off the region edge, which is where
+    // cross-region departures happen; a bridge there would be a seam bridge,
+    // which this world topology does not support.
+    for (const c of [...spans.flatMap(sp => sp.cells), ...ends, ...huts]) {
+      const x = c % w, y = Math.floor(c / w);
+      if (x < 1 || y < 1 || x > w - 2 || y > h - 2) throw new Error(`Bridge ${id} on ${label} touches the region edge: cross-region bridges are not authorable (ADR 016)`);
+    }
+    for (let i = 0; i < w * h; i++) {
+      if (!map.corridor[i]) continue;
+      const x = i % w, y = Math.floor(i / w);
+      if (x < 1 || y < 1 || x > w - 2 || y > h - 2) throw new Error(`Bridge ${id} on ${label} has an approach on the region edge: cross-region bridges are not authorable (ADR 016)`);
+    }
     const level = height ? Math.max(...ends.map(i => height[i])) : 0;
     // The deck is level with its banks, so traffic steps straight on and off.
     if (height) for (const s of spans) for (const i of s.cells) height[i] = level;

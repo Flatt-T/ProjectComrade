@@ -14,7 +14,7 @@ import { createWorldHandler } from '../../apps/service/src/mmo/world.js';
 import { seedFixtureWorld, type FixtureWorld } from '../../apps/service/src/mmo/fixture.js';
 import { BRIDGE_V1, PACKS, WORLDGEN_DEFAULT, bridgeQuote, generateWorldMap, passable, worldgenSpecFor, type Game, type WorldgenSpec } from '../../packages/fusion/src/index.js';
 
-const passableCell = (g: Game, c: number) => passable(g.pack, g.map, c, 'vehicle');
+const passableCell = (g: { pack: unknown; map: unknown }, c: number) => passable(g.pack as Game['pack'], g.map as Game['map'], c, 'vehicle');
 import { PERSISTENT_RULES_V1, mmoEntityId, type MmoAction, type MmoCommandMessage } from '../../packages/contracts/src/index.js';
 
 const DB_URL = process.env.MMO_TEST_DATABASE_URL;
