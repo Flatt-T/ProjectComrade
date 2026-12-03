@@ -18,7 +18,7 @@ import type {
 import { api } from './api';
 import type {
   MmoAllianceResponse, MmoLadderResponse, MmoLoadoutCatalogue, MmoObjectivesResponse, MmoPlayersResponse,
-  MmoProtectionResponse, MmoRegionsResponse, MmoTradeOffersResponse, MmoTransfersResponse,
+  MmoProtectionResponse, MmoTradeOffersResponse, MmoTransfersResponse,
 } from './api';
 import { typingIn } from './help';
 
@@ -116,7 +116,6 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
   // PW19: world roster, region browser, live transfers and alliance state —
   // every panel is read-only REST state plus journaled intents.
   const [players, setPlayers] = useState<MmoPlayersResponse | null>(null);
-  const [regions, setRegions] = useState<MmoRegionsResponse | null>(null);
   const [transfers, setTransfers] = useState<MmoTransfersResponse | null>(null);
   const [alliance, setAlliance] = useState<MmoAllianceResponse | null>(null);
   const [showPlayers, setShowPlayers] = useState(false);
@@ -296,7 +295,6 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
     // PW19: roster/regions/transfers/alliance refresh alongside offers.
     const loadWorld = () => {
       void api.mmoPlayers().then(setPlayers).catch(() => undefined);
-      void api.mmoRegions().then(setRegions).catch(() => undefined);
       void api.mmoTransfers().then(setTransfers).catch(() => undefined);
       void api.mmoAlliance().then(setAlliance).catch(() => undefined);
       void api.mmoObjectives().then(setObjectives).catch(() => undefined);
@@ -574,18 +572,6 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
   // PW19: cross-region transfer of the selected unit — it walks to the map
   // edge, then the durable protocol carries it. Cancel is only possible while
   // the transfer is still PREPARED.
-  function sendTransfer(destRegionId: string) {
-    const r = rig.current;
-    if (!r || !ui?.selection) { setNotice('Select a unit first'); return; }
-    const e = r.game.entities.get(ui.selection.id);
-    if (!e || e.owner !== r.session.slot || e.kind !== 'unit') { setNotice('Select one of your units'); return; }
-    connRef.current?.command({
-      t: 'regionTransfer', entityId: mmoEntityId(regionId, e.id), destRegionId,
-    });
-    setNotice('Transfer ordered — the unit is heading for the edge.');
-    window.setTimeout(() => setNotice(''), 4000);
-    window.setTimeout(() => void api.mmoTransfers().then(setTransfers).catch(() => undefined), 1500);
-  }
   function cancelTransfer(entityId: string) {
     connRef.current?.command({ t: 'regionTransferCancel', entityId });
     setNotice('Cancelling transfer…');
@@ -846,6 +832,20 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
       if (others.length) session.issue({ t: 'move', ids: others.map(u => u.id), x: cell.x, y: cell.y });
       mark('#f2c14e'); return;
     }
+    // THU-2943 seamless world: an order onto the map's edge carries the units
+    // on across it. The server resolves what lies beyond from the world layout;
+    // players never pick (or see) a region.
+    const { w: mw, h: mh } = game.map;
+    const edge = cell.x <= 0 ? 'west' : cell.x >= mw - 1 ? 'east' : cell.y <= 0 ? 'north' : cell.y >= mh - 1 ? 'south' : null;
+    if (edge && units.length) {
+      const along = edge === 'west' || edge === 'east' ? Math.max(0, Math.min(mh - 1, cell.y)) : Math.max(0, Math.min(mw - 1, cell.x));
+      // Carry on a few cells past the seam on the far side.
+      const onward = edge === 'east' ? { toX: 4, toY: along } : edge === 'west' ? { toX: mw - 5, toY: along }
+        : edge === 'south' ? { toX: along, toY: 4 } : { toX: along, toY: mh - 5 };
+      connRef.current?.command({ t: 'seamMove', entityIds: units.map(u => mmoEntityId(regionId, u.id)), edge, along, ...onward });
+      flashNotice('Moving on across the frontier…');
+      mark('#7dff7a'); return;
+    }
     session.issue({ t: 'move', ids: units.map(u => u.id), x: Math.max(0, cell.x), y: Math.max(0, cell.y) });
     mark('#7dff7a');
   }
@@ -966,7 +966,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
           title={gl ? 'Switch between the 2D and 3D world view (F3). In 3D: [ and ] rotate, backslash resets north.' : '3D needs WebGL2, which this browser has not enabled'}>
           {view3d ? '3D' : '2D'}
         </button>
-        <button className="notify-bell" onClick={() => setShowTransfer(v => !v)} title="Region transfer">
+        <button className="notify-bell" onClick={() => setShowTransfer(v => !v)} title="Units crossing the frontier">
           {'\u27A1'}{transfers && transfers.transfers.length ? ' •' : ''}
         </button>
       </div>
@@ -1192,15 +1192,14 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         )}
       </div>}
       {showTransfer && <div className="notes-panel">
-        <div className="notes-head"><b>Region transfer</b>
+        <div className="notes-head"><b>Units crossing the frontier</b>
           <span className="notes-prefs">{transfers ? `${transfers.transfers.length} in transit` : '…'}</span>
         </div>
         {!transfers && <div className="notes-empty">Loading…</div>}
         {transfers?.transfers.map(t => (
           <div key={t.transferId} className="note">
             <span>
-              Unit → {regions?.regions.find(r => r.region_id === t.destRegionId)?.label
-                || t.destRegionId.slice(0, 8)} — {t.state.replace(/_/g, ' ').toLowerCase()}
+              Unit crossing — {t.state === 'COMPLETED' ? 'arrived' : t.state === 'PREPARED' ? 'heading for the edge' : 'on the move'}
             </span>
             <span className="notes-prefs">
               {t.state === 'PREPARED' &&
@@ -1209,18 +1208,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
           </div>
         ))}
         {transfers && transfers.transfers.length === 0 &&
-          <div className="notes-empty">Nothing in transit — select a unit, then send it below.</div>}
-        <div className="notes-head"><b>Destinations</b></div>
-        {regions?.regions.filter(r => r.region_id !== regionId && r.lifecycle === 'active').map(r => (
-          <div key={r.region_id} className="note">
-            <span>{r.label || `Region ${r.region_id.slice(0, 8)}`} — {r.players} settled</span>
-            <span className="notes-prefs">
-              <button onClick={() => sendTransfer(r.region_id)}>Send selected unit</button>
-            </span>
-          </div>
-        ))}
-        {regions && regions.regions.filter(r => r.region_id !== regionId && r.lifecycle === 'active').length === 0 &&
-          <div className="notes-empty">No other active regions in this world.</div>}
+          <div className="notes-empty">Nothing crossing right now. Order units to the edge of the map to carry on into the land beyond.</div>}
       </div>}
       {showNotes && <div className="notes-panel">
         <div className="notes-head">
