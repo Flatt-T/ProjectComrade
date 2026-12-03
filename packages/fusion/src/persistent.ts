@@ -14,6 +14,7 @@ import { Rng } from './core.js';
 import { Game, withPersistentStructures, type Command, type Entity, type MmoTuning, type Player } from './game.js';
 import type { AIState } from './ai.js';
 import { generateMap, type MapData } from './map.js';
+import { BRIDGE_V1 } from './bridges.js';
 import { generateWorldMap, type WorldgenSpec } from './worldgen.js';
 import type { Doctrine, MapPreset, RulePack } from './rules.js';
 
@@ -154,6 +155,7 @@ export function captureGame(game: Game, meta: SnapshotMeta): string {
       pending: [...internals.pending.entries()].sort((a, b) => a[0] - b[0]),
       consents: game.consents.map(c => ({ ...c })),
       captureEvents: game.captureEvents.map(e => ({ ...e })),
+      ...(game.bridges.length ? { bridges: game.bridges.map(b => ({ ...b, spans: [...b.spans], job: b.job && { ...b.job, targets: [...b.job.targets] } })) } : {}),
       map: { occupied: i32ToB64(game.map.occupied), res: u16ToB64(game.map.res), resKind: bytesToB64(game.map.resKind), concrete: bytesToB64(game.map.concrete) },
     },
   };
@@ -231,6 +233,10 @@ export function restoreGame(json: string, packs: RulePack[]): Game {
     e.enterOwner = typeof e.enterOwner === 'number' ? e.enterOwner : -1;
     e.ownerGen = typeof e.ownerGen === 'number' ? e.ownerGen : 0;
   }
+  // F3D bridges: geometry regenerated with the map; HP, jobs and revision restored.
+  const bridgeState = (snap.state as { bridges?: Game['bridges'] }).bridges;
+  g.bridges = bridgeState ?? (map.bridges ?? []).map(b => ({ id: b.id, spans: b.spans.map(() => BRIDGE_V1.spanHp), job: null, revision: 0, jobSeq: 0 }));
+  for (const b of g.bridges as Game['bridges']) map.bridges![b.id].spans.forEach((s, k) => { map.spanUp![s.index] = b.spans[k] > 0 ? 1 : 0; });
   g.projectiles = snap.state.projectiles;
   g.worms = snap.state.worms;
   g.strikes = snap.state.strikes;

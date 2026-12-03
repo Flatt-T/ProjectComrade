@@ -4,6 +4,7 @@ import {
   Command, Entity, Game, LocalSession, LockstepSession, PACKS, PlayerSetup, QueueKind, RulePack, Session,
   TICKS_PER_SECOND, composeMashup, mashupMap, wholePackLoadout,
 } from '../../../packages/fusion/src/index';
+import { BRIDGE_V1, bridgeQuote } from '../../../packages/fusion/src/bridges';
 import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
 import { type ViewControl, createBattleView, preferredView, savePreferredView, webglAvailable } from './view3d';
 import type { RoomConnection } from './net';
@@ -328,6 +329,16 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
           if (fx.kind === 'capture' && !announced.has(fx) && game.tick - fx.tick < fx.dur) { announced.add(fx); say(fx.owner === slot ? 'Building captured' : 'Our building has been captured'); }
           if (fx.kind === 'promote' && fx.owner === slot && !announced.has(fx) && game.tick - fx.tick < fx.dur) { announced.add(fx); say('Unit promoted'); }
           if (fx.kind === 'upgrade' && fx.owner === slot && !announced.has(fx) && game.tick - fx.tick < fx.dur) { announced.add(fx); say('Upgrade complete'); }
+          // F3D bridges: every bridge event the viewer is involved in, or can see.
+          if (!announced.has(fx) && game.tick - fx.tick < fx.dur) {
+            const seen = !game.players[slot] || game.players[slot].visible[game.cellIndex(fx.x >> 8, fx.y >> 8)];
+            const bridgeSay: Record<string, string> = { FUNDS: 'Insufficient funds to repair the bridge', BUSY: 'That bridge is already being repaired', INTACT: 'That bridge needs no repair', UNREACHABLE: 'Cannot reach the bridge hut' };
+            if (fx.kind === 'denied' && fx.owner === slot && fx.item?.startsWith('bridge:')) { announced.add(fx); say(bridgeSay[fx.item.slice(7)] ?? 'Bridge repair refused'); }
+            else if (fx.kind === 'bridgeCollapse' && seen) { announced.add(fx); say('Bridge destroyed'); }
+            else if (fx.kind === 'bridgeRepairStart' && fx.owner === slot) { announced.add(fx); say('Bridge repair under way'); }
+            else if (fx.kind === 'bridgeRepaired' && (fx.owner === slot || seen)) { announced.add(fx); say('Bridge repaired'); }
+            else if (fx.kind === 'bridgeRepairAborted' && fx.owner === slot) { announced.add(fx); say(fx.item === 'blocked' ? 'Bridge repair cancelled: the deck is blocked' : 'Bridge repair cancelled under fire'); }
+          }
           if (announced.has(fx) || game.tick - fx.tick > fx.dur || !['superLaunch', 'ionCharge', 'laserCharge', 'tractorCharge', 'shieldCharge', 'stormClouds', 'paradrop', 'reinforce', 'chronoCharge', 'curtainCharge'].includes(fx.kind)) continue;
           announced.add(fx);
           const name = fx.color ?? 'Superweapon';
@@ -657,6 +668,20 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
     if (mods.alt && units.length) {
       session.issue({ t: 'move', ids: units.map(u => u.id), x: Math.max(0, cell.x), y: Math.max(0, cell.y) });
       mark('#7dff7a'); return;
+    }
+    // F3D: an Engineer sent onto a damaged bridge (deck or repair hut) goes to repair it.
+    // One Engineer is consumed per job (fusion-bridge-v1), so only one is sent.
+    if (units.length && cell.x >= 0 && cell.y >= 0 && cell.x < game.map.w && cell.y < game.map.h) {
+      const at = cell.y * game.map.w + cell.x;
+      const bridge = game.map.bridges?.find(b => b.huts.includes(at) || b.spans.some(sp => sp.cells.includes(at)));
+      const engineer = units.find(u => pack.units[u.type].engineer);
+      const state = bridge && game.bridges[bridge.id];
+      if (bridge && engineer && state && state.spans.some(hp => hp < BRIDGE_V1.spanHp)) {
+        session.issue({ t: 'repairBridge', ids: [engineer.id], bridge: bridge.id });
+        const q = bridgeQuote(state);
+        say(q ? `Engineer to the bridge hut: repair costs ${q.cost}` : 'Engineer to the bridge hut');
+        mark('#e8c040'); return;
+      }
     }
     if (target && target.kind === 'structure' && units.length) {
       const sdef = pack.structures[target.type];

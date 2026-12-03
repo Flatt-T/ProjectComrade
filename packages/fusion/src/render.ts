@@ -11,6 +11,7 @@ import { infantryCostume } from './art/costume.js';
 import { ArtStyle, FLYING, ROTATING_DEFENCES, WALKER_GAIT, buildingMesh, crateMesh, crystalMesh, defenseTurretMesh, hasTurret, hullMesh, styleFor, treeMesh, turretMesh, wallMesh } from './art/models.js';
 import { ClassicArt, artPackFor, drawTileFrame, paintClassicTerrain } from './art/classic.js';
 import { concreteTile, materials, paintTerrain, spiceSprite } from './art/terrain.js';
+import { spanCondition } from './bridges.js';
 
 export interface Camera { x: number; y: number; zoom: number }
 export interface Ghost { item: string; x: number; y: number }
@@ -195,6 +196,8 @@ export class FusionRenderer {
     ctx.drawImage(this.terrain, 0, 0);
     const view = this.visibleCells();
     this.drawConcrete(view);
+    this.drawRelief(view);
+    this.drawBridges();
     this.fx.drawDecals(ctx, this.iso);
     this.drawResources(view);
     this.drawCrates(view);
@@ -429,6 +432,72 @@ export class FusionRenderer {
   }
 
   // ------------------------------------------------------------ ground layer
+
+  private cellQuad(cx: number, cy: number, inset = 0) {
+    const { ctx } = this;
+    const pts = [[cx + inset, cy + inset], [cx + 1 - inset, cy + inset], [cx + 1 - inset, cy + 1 - inset], [cx + inset, cy + 1 - inset]]
+      .map(([x, y]) => this.project(x, y));
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+  }
+
+  /** F3D elevation in the 2D view: raised ground is lighter, cliff edges are dark lines. */
+  private drawRelief(view: { minX: number; maxX: number; minY: number; maxY: number }) {
+    const { ctx } = this;
+    const { map } = this.game;
+    const height = map.height;
+    if (!height) return;
+    for (let y = view.minY; y <= view.maxY; y++) for (let x = view.minX; x <= view.maxX; x++) {
+      const i = y * map.w + x;
+      const lv = height[i];
+      if (lv && !map.deck?.[i]) { ctx.fillStyle = `rgba(255,248,230,${0.07 * lv})`; this.cellQuad(x, y); ctx.fill(); }
+      ctx.strokeStyle = 'rgba(30,22,12,0.85)'; ctx.lineWidth = 2;
+      for (const [dx, dy] of [[1, 0], [0, 1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx >= map.w || ny >= map.h) continue;
+        const j = ny * map.w + nx;
+        if (map.deck?.[i] || map.deck?.[j] || Math.abs(height[j] - lv) < 2) continue;
+        const a = this.project(nx, ny), b = this.project(x + 1, y + 1);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+    }
+  }
+
+  /** F3D bridges in the 2D view: decks by span condition, rebuild scaffolds, repair huts. */
+  private drawBridges() {
+    const { ctx, game } = this;
+    const layouts = game.map.bridges;
+    if (!layouts) return;
+    for (const layout of layouts) {
+      const state = game.bridges[layout.id];
+      if (!state) continue;
+      layout.spans.forEach((span, k) => {
+        const cond = spanCondition(state, k);
+        for (const c of span.cells) {
+          const x = c % game.map.w, y = Math.floor(c / game.map.w);
+          if (cond === 'destroyed') continue;
+          if (cond === 'rebuilding') {
+            ctx.setLineDash([4, 3]); ctx.strokeStyle = '#e8c040'; ctx.lineWidth = 1.5;
+            this.cellQuad(x, y, 0.08); ctx.stroke(); ctx.setLineDash([]);
+            continue;
+          }
+          ctx.fillStyle = cond === 'damaged' ? '#6e5b47' : '#8f8676';
+          this.cellQuad(x, y); ctx.fill();
+          ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+          if (cond === 'damaged') {
+            const a = this.project(x + 0.2, y + 0.3), b = this.project(x + 0.8, y + 0.7);
+            ctx.strokeStyle = '#2a1f14'; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+          }
+        }
+      });
+      for (const hut of layout.huts) {
+        const x = hut % game.map.w, y = Math.floor(hut / game.map.w);
+        ctx.fillStyle = '#c9b27a'; this.cellQuad(x, y, 0.18); ctx.fill();
+        ctx.strokeStyle = state.job ? '#e8c040' : '#3a2e1a'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+    }
+  }
 
   private drawConcrete(view: { minX: number; maxX: number; minY: number; maxY: number }) {
     const { game } = this;

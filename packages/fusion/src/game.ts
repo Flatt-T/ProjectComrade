@@ -1,5 +1,6 @@
 import { Hasher, LEPTONS, Rng, cellCenter, dist, facingDelta, facingTo, toCell } from './core.js';
-import { MapData, buildableTerrain, generateMap, inBounds, isWater, passable, resourceIndex, terrainPassable } from './map.js';
+import { MapData, buildableTerrain, climbable, generateMap, inBounds, isWater, passable, resourceIndex, terrainPassable } from './map.js';
+import { BRIDGE_V1, type BridgeState, bridgeQuote } from './bridges.js';
 import { generateWorldMap, type WorldgenReport, type WorldgenSpec } from './worldgen.js';
 import { findPath, nearestCell } from './path.js';
 import { Doctrine, FactionDef, InfiltrationEffect, MapPreset, MoveClass, QueueKind, RulePack, StructureDef, SuperweaponDef, TargetKind, UnitDef, WeaponDef, factionCanUse, prereqsMet, structurePrereqRoles, weaponCanTarget } from './rules.js';
@@ -20,6 +21,8 @@ export type Command =
   | { t: 'deploy'; ids: number[] }
   /** Engineers capture or repair, spies infiltrate, damaged vehicles visit a repair pad, aircraft land to rearm. */
   | { t: 'enter'; ids: number[]; target: number }
+  /** F3D: send an Engineer to a bridge's repair hut (fusion-bridge-v1). */
+  | { t: 'repairBridge'; ids: number[]; bridge: number }
   | { t: 'build'; item: string }
   | { t: 'cancel'; item: string }
   | { t: 'place'; item: string; x: number; y: number }
@@ -197,7 +200,7 @@ export const AUTO_REPAIR_PERCENT = 1;
 /** Queue kinds that produce units (subject to the PW23 supply cap). */
 const UNIT_QUEUES = new Set<QueueKind>(['infantry', 'vehicle', 'aircraft', 'naval', 'starport']);
 
-export type OrderKind = 'idle' | 'move' | 'attackMove' | 'attack' | 'attackGround' | 'harvest' | 'deploy' | 'enter' | 'rearm' | 'ferry' | 'depart';
+export type OrderKind = 'idle' | 'move' | 'attackMove' | 'attack' | 'attackGround' | 'harvest' | 'deploy' | 'enter' | 'rearm' | 'ferry' | 'depart' | 'repairBridge';
 export type HarvestState = 'seek' | 'gather' | 'toRefinery' | 'unload' | 'warp';
 /** Ticks a Chrono Miner spends charging before it jumps to the refinery. */
 export const WARP_TICKS = 18;
@@ -688,6 +691,8 @@ export class Game {
   /** Bonus-crate frequency percent; 0 means no crates. */
   readonly crateRate: number;
   crates: Crate[] = [];
+  /** F3D: dynamic bridge state (fusion-bridge-v1); empty on every legacy map. */
+  bridges: BridgeState[] = [];
   /** PW24: skirmish salvage setting (classic matches); persistent uses mmo.salvage. */
   private classicSalvage?: { percentOfCost: number; decaySeconds: number };
   /** PW24: skirmish capturable-site count range (classic matches). */
@@ -740,6 +745,12 @@ export class Game {
     }
     this.mapPreset = preset;
     this.map = map;
+    if (map.bridges?.length) {
+      // The reserved-refuge protocol for protected persistent assets (COMRADE
+      // 21 bridge contract) is not implemented; bridges stay skirmish-only.
+      if (setup.persistent) throw new Error('Bridges are not yet supported in persistent worlds');
+      this.bridges = map.bridges.map(b => ({ id: b.id, spans: b.spans.map(() => BRIDGE_V1.spanHp), job: null, revision: 0, jobSeq: 0 }));
+    }
     this.rng = new Rng(setup.seed);
     this.techCap = Math.ceil(((setup.techLevel ?? 15) * 10) / 15);
     this.doctrine = setup.doctrine ?? 'irregular';
@@ -1001,6 +1012,16 @@ export class Game {
         }
         break;
       }
+      case 'repairBridge': {
+        const layout = this.map.bridges?.[cmd.bridge];
+        if (!layout) break;
+        for (const u of own(cmd.ids)) {
+          if (!this.unitDef(u).engineer) continue;
+          u.order = 'repairBridge'; u.target = cmd.bridge + 1; u.force = false; u.resume = -1;
+          u.goal = this.nearestHut(u, layout.huts); u.path = this.pathFor(u, u.goal); u.repathTick = this.tick + 30;
+        }
+        break;
+      }
       case 'fireAt': {
         const cell = this.cellIndex(cmd.x, cmd.y);
         for (const u of own(cmd.ids)) if (this.weaponOf(u)) { u.order = 'attackGround'; u.fireCell = cell; u.target = 0; u.path = []; u.repathTick = 0; u.resume = -1; }
@@ -1197,6 +1218,7 @@ export class Game {
       if (e.kind === 'unit') this.unitThink(e); else this.structureThink(e);
     }
     this.updateProjectiles();
+    if (this.bridges.length) this.bridgeTick();
     this.resolveStrikes();
     this.mechanics();
     this.siteTick();
@@ -1807,10 +1829,15 @@ export class Game {
     // all see the same answer.
     if (this.mmo && def.constructionYard && this.mmo.maxCompounds > 0
       && this.compoundCount(p) >= this.mmo.maxCompounds) return false;
+    const level = this.map.height && inBounds(this.map, x, y) ? this.map.height[y * this.map.w + x] : 0;
     for (let cy = y; cy < y + def.h; cy++) for (let cx = x; cx < x + def.w; cx++) {
       if (!inBounds(this.map, cx, cy)) return false;
       const i = cy * this.map.w + cx;
       if (this.map.occupied[i]) return false;
+      // F3D: a footprint stands on one level — never straddling a cliff or ramp step.
+      if (this.map.height && this.map.height[i] !== level) return false;
+      // F3D: bridge decks, approaches and repair huts stay open infrastructure.
+      if (this.map.corridor?.[i] || this.map.deck?.[i]) return false;
       // Shipyards float; everything else needs dry, buildable ground.
       if (def.onWater ? !isWater(this.pack, this.map, i) : !buildableTerrain(this.pack, this.map, i)) return false;
       if (def.floor && this.map.concrete[i]) return false;
@@ -2029,6 +2056,7 @@ export class Game {
     if (u.order === 'rearm') { this.rearm(u, def); return; }
     if (u.order === 'enter') { this.enterThink(u, def); return; }
     if (u.order === 'depart') { this.departThink(u, def); return; }
+    if (u.order === 'repairBridge') { this.bridgeRepairThink(u); return; }
     const weapon = this.weaponOf(u);
     if (u.order === 'attack') {
       const t = this.entities.get(u.target);
@@ -2123,7 +2151,8 @@ export class Game {
     if (!u.path.length) return;
     const next = u.path[0];
     const cls = this.moveClass(def);
-    if (cls !== 'aircraft' && (!terrainPassable(this.pack, this.map, next, cls) || this.map.occupied[next] && this.map.occupied[next] !== u.dock)) {
+    if (cls !== 'aircraft' && (!terrainPassable(this.pack, this.map, next, cls) || this.map.occupied[next] && this.map.occupied[next] !== u.dock
+      || !climbable(this.map, this.cellOf(u), next, cls))) {
       // Something was built in the way; find a new route.
       const goal = u.path[u.path.length - 1];
       u.path = this.pathFor(u, goal);
@@ -2834,6 +2863,9 @@ export class Game {
         this.effect('convert', target.x, target.y, 0, 0, 20);
       }
     }
+    // F3D: only a shot aimed at the ground (no unit target) can strike a bridge
+    // deck — fighting near a bridge never knocks it down by accident.
+    if (!target && this.bridges.length) this.damageBridgeAt(x, y, w, owner);
     if (!target && !w.splash) {
       // A ground shot still hits whatever is standing where it lands.
       for (const e of this.entities.values()) if (e.hp > 0 && !e.carriedBy && weaponCanTarget(w, this.targetKind(e)) && this.distTo(x, y, e) <= 96) { target = e; break; }
@@ -2911,6 +2943,144 @@ export class Game {
       // Some things go out with a bang (Devastator, Demolition Truck, Kirov, Nuclear Reactor).
       const dw = e.kind === 'unit' ? this.unitDef(e).deathWeapon : this.structDef(e).deathWeapon;
       if (dw && !quiet && this.pack.weapons[dw]) this.impact(this.pack.weapons[dw], e.owner, undefined, e.x, e.y, 0);
+    }
+  }
+
+  // ---------------------------------------------------------------- bridges (F3D)
+
+  /** Bridge state and layout for a deck cell, or null. */
+  bridgeAtCell(cell: number): { state: BridgeState; layout: NonNullable<MapData['bridges']>[number]; span: number } | null {
+    const d = this.map.deck?.[cell];
+    if (!d) return null;
+    for (const layout of this.map.bridges!) {
+      const span = layout.spans.findIndex(s => s.index === d - 1);
+      if (span >= 0) return { state: this.bridges[layout.id], layout, span };
+    }
+    return null;
+  }
+
+  private nearestHut(u: Entity, huts: number[]): number {
+    let best = huts[0], bd = Infinity;
+    for (const h of huts) {
+      const d = dist(u.x, u.y, cellCenter(h % this.map.w), cellCenter(Math.floor(h / this.map.w)));
+      if (d < bd) { bd = d; best = h; }
+    }
+    return best;
+  }
+
+  private damageBridgeAt(x: number, y: number, w: WeaponDef, owner: number) {
+    const hit = this.bridgeAtCell(this.cellIndex(toCell(x), toCell(y)));
+    if (!hit) return;
+    const vs = this.pack.warheads[w.warhead]?.vs;
+    const pct = vs?.concrete ?? vs?.heavy ?? 100;
+    const amount = Math.floor((w.damage * pct) / 100);
+    if (amount > 0) this.damageSpan(hit.state, hit.span, amount, owner);
+  }
+
+  /** Apply damage to one span. Public for tests and scripted events. */
+  damageSpan(state: BridgeState, span: number, amount: number, by: number) {
+    const layout = this.map.bridges![state.id];
+    if (state.spans[span] <= 0 || amount <= 0) return;
+    // A confirmed hit on the bridge aborts a repair job: no refund (fusion-bridge-v1).
+    if (state.job) this.abortBridgeJob(state, layout, 'damaged');
+    state.spans[span] = Math.max(0, state.spans[span] - amount);
+    if (state.spans[span] > 0) return;
+    // Collapse: the deck leaves the topology before anything else this tick
+    // can path over it, then supported occupants resolve in stable ID order.
+    const cells = new Set(layout.spans[span].cells);
+    this.map.spanUp![layout.spans[span].index] = 0;
+    state.revision++;
+    const mid = layout.spans[span].cells[layout.spans[span].cells.length >> 1];
+    this.effect('bridgeCollapse', cellCenter(mid % this.map.w), cellCenter(Math.floor(mid / this.map.w)), state.id, span, 30);
+    const riders = [...this.entities.values()]
+      .filter(e => e.kind === 'unit' && e.hp > 0 && !e.carriedBy && cells.has(this.cellOf(e))
+        && this.unitDef(e).kind !== 'aircraft' && this.unitDef(e).kind !== 'naval')
+      .sort((a, b) => a.id - b.id);
+    for (const e of riders) {
+      // Ordinary damage path first: every protection rule applies.
+      this.damage(e, e.hp, by >= 0 ? by : -1);
+      if (e.hp > 0) this.refuge(e, layout);
+    }
+  }
+
+  /** A protected occupant survives a collapse: move it to the nearest bank, never onto the deck. */
+  private refuge(e: Entity, layout: NonNullable<MapData['bridges']>[number]) {
+    const cls = this.moveClass(this.unitDef(e));
+    const end = this.nearestHut(e, layout.ends);
+    const cell = nearestCell(this.map, end, BRIDGE_V1.refugeRadius,
+      i => !this.map.deck![i] && passable(this.pack, this.map, i, cls) && !this.unitInCell(i, e.id));
+    if (cell < 0) return; // No berth: it stays put, still protected (recorded by the effect below).
+    e.x = e.px = cellCenter(cell % this.map.w); e.y = e.py = cellCenter(Math.floor(cell / this.map.w));
+    e.path = []; e.order = 'idle'; e.target = 0;
+    this.effect('refuge', e.x, e.y, 0, 0, 15);
+  }
+
+  private abortBridgeJob(state: BridgeState, layout: NonNullable<MapData['bridges']>[number], reason: string) {
+    if (!state.job) return;
+    const hut = layout.huts[0] ?? layout.ends[0];
+    const fx = this.effect('bridgeRepairAborted', cellCenter(hut % this.map.w), cellCenter(Math.floor(hut / this.map.w)), state.id, 0, 30);
+    fx.item = reason; fx.owner = state.job.owner;
+    state.job = null;
+  }
+
+  /** Engineer heading for a repair hut; admission happens on arrival. */
+  private bridgeRepairThink(u: Entity) {
+    const layout = this.map.bridges?.[u.target - 1];
+    const state = layout ? this.bridges[layout.id] : undefined;
+    const done = () => { u.order = 'idle'; u.target = 0; u.path = []; };
+    if (!layout || !state) { done(); return; }
+    const here = this.cellOf(u);
+    const w = this.map.w;
+    const atHut = layout.huts.some(h => Math.max(Math.abs((h % w) - (here % w)), Math.abs(Math.floor(h / w) - Math.floor(here / w))) <= 1);
+    if (!atHut) {
+      if (!u.path.length && this.tick >= u.repathTick) {
+        u.goal = this.nearestHut(u, layout.huts);
+        u.path = this.pathFor(u, u.goal); u.repathTick = this.tick + 30;
+        if (!u.path.length) { this.denyBridge(u, 'UNREACHABLE'); done(); }
+      }
+      if (u.path.length) this.move(u, this.unitDef(u));
+      return;
+    }
+    const p = this.players[u.owner];
+    if (state.job) { this.denyBridge(u, 'BUSY'); done(); return; }
+    const quote = bridgeQuote(state);
+    if (!quote) { this.denyBridge(u, 'INTACT'); done(); return; }
+    if (!p || p.credits < quote.cost) { this.denyBridge(u, 'FUNDS'); done(); return; }
+    // Admission is atomic: debit, consume the Engineer, open the job.
+    p.credits -= quote.cost;
+    u.hp = 0;
+    this.entities.delete(u.id);
+    state.jobSeq++;
+    state.job = { id: state.jobSeq, owner: u.owner, targets: quote.targets, cost: quote.cost, startTick: this.tick, endTick: this.tick + quote.ticks, blockedSince: -1 };
+    const fx = this.effect('bridgeRepairStart', u.x, u.y, state.id, quote.ticks, 30); fx.owner = u.owner;
+  }
+
+  private denyBridge(u: Entity, reason: string) {
+    const fx = this.effect('denied', u.x, u.y, 0, 0, 10);
+    fx.item = `bridge:${reason}`; fx.owner = u.owner;
+  }
+
+  /** Complete due repair jobs; a rebuilt span opens only when its volume is clear. */
+  private bridgeTick() {
+    for (const state of this.bridges) {
+      const job = state.job;
+      if (!job || this.tick < job.endTick) continue;
+      const layout = this.map.bridges![state.id];
+      const closed = new Set<number>();
+      for (const k of job.targets) if (state.spans[k] <= 0) for (const c of layout.spans[k].cells) closed.add(c);
+      const blocked = closed.size > 0 && [...this.entities.values()].some(e => e.kind === 'unit' && e.hp > 0 && !e.carriedBy
+        && closed.has(this.cellOf(e)) && this.unitDef(e).kind !== 'aircraft' && this.unitDef(e).kind !== 'naval');
+      if (blocked) {
+        if (job.blockedSince < 0) job.blockedSince = this.tick;
+        if (this.tick - job.blockedSince >= BRIDGE_V1.blockedTimeoutTicks) this.abortBridgeJob(state, layout, 'blocked');
+        continue;
+      }
+      for (const k of job.targets) { state.spans[k] = BRIDGE_V1.spanHp; this.map.spanUp![layout.spans[k].index] = 1; }
+      state.revision++;
+      state.job = null;
+      const hut = layout.huts[0] ?? layout.ends[0];
+      const fx = this.effect('bridgeRepaired', cellCenter(hut % this.map.w), cellCenter(Math.floor(hut / this.map.w)), state.id, 0, 30);
+      fx.owner = job.owner;
     }
   }
 
@@ -3907,6 +4077,12 @@ export class Game {
     for (const pr of this.projectiles) h.add(pr.x).add(pr.y);
     for (const worm of this.worms) h.add(worm.x).add(worm.y).add(worm.hidden).add(worm.goal).add(worm.up).addString(worm.form);
     for (const crate of this.crates) h.add(crate.cell).add(CRATE_KINDS.indexOf(crate.kind)).add(crate.value ?? 0).add(crate.expiresTick ?? 0);
+    // F3D bridges: only maps with bridges add anything, so legacy streams are unchanged.
+    for (const b of this.bridges) {
+      h.add(b.revision);
+      for (const hp of b.spans) h.add(hp);
+      if (b.job) h.add(b.job.id).add(b.job.owner).add(b.job.endTick).add(b.job.blockedSince);
+    }
     return h.value;
   }
 }
