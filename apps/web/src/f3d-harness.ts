@@ -1,0 +1,70 @@
+// Development fixture for the Fusion 3D renderer (F3D ENG-007 comparison
+// fixture / ENG-041 measurement). Not part of the production bundle: it runs a
+// local all-AI match through the same renderer the battle screens use and
+// records frame-time percentiles and renderer counters.
+//   /f3d.html?pack=<fusion id>&seed=7&players=4&speed=300&viewer=-1
+import { FUSIONS, Game, LocalSession } from '../../../packages/fusion/src/index';
+import { FusionRenderer3D } from '../../../packages/fusion-renderer-3d/src/renderer';
+
+const q = new URLSearchParams(location.search);
+const pack = FUSIONS.find(f => f.id === q.get('pack')) ?? FUSIONS[0];
+const seed = Number(q.get('seed') ?? 7);
+const count = Math.max(2, Math.min(pack.maps[0].starts?.length ?? 4, Number(q.get('players') ?? 4)));
+const viewer = Number(q.get('viewer') ?? -1);
+const speed = Number(q.get('speed') ?? 300);
+const mapId = q.get('map') ?? pack.maps.find(m => (m.starts?.length ?? 2) >= count)?.id ?? pack.maps[0].id;
+
+const game = new Game({
+  pack, mapId, seed,
+  players: Array.from({ length: count }, (_, i) => ({
+    name: `AI ${i + 1}`, faction: pack.factions[i % pack.factions.length].id, ai: true,
+  })),
+});
+const canvas = document.querySelector<HTMLCanvasElement>('canvas.overlay')!;
+const stage = document.getElementById('stage')!;
+const hud = document.getElementById('hud')!;
+const renderer = new FusionRenderer3D(canvas, game, Math.max(0, viewer), { observer: viewer < 0 });
+const session = new LocalSession(game, 0, speed);
+const start = game.mapPreset.starts[Math.max(0, viewer)] ?? game.mapPreset.starts[0];
+renderer.centerOn(start.x, start.y);
+
+const resize = () => { canvas.width = stage.clientWidth; canvas.height = stage.clientHeight; renderer.clampCamera(); };
+resize();
+new ResizeObserver(resize).observe(stage);
+
+let drag: { x: number; y: number } | null = null;
+canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('pointermove', e => {
+  if (!drag) { renderer.hover = renderer.pick(e.offsetX, e.offsetY)?.id ?? 0; return; }
+  renderer.camera.x -= (e.clientX - drag.x) / renderer.camera.zoom;
+  renderer.camera.y -= (e.clientY - drag.y) / renderer.camera.zoom;
+  renderer.clampCamera();
+  drag = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); renderer.camera.zoom = Math.max(0.2, Math.min(3.5, renderer.camera.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12))); renderer.clampCamera(); }, { passive: false });
+canvas.addEventListener('click', e => { const hit = renderer.pick(e.offsetX, e.offsetY); renderer.selected = new Set(hit ? [hit.id] : []); });
+
+const frames: number[] = [];
+let last = performance.now();
+const pct = (p: number) => { const s = [...frames].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * p))] : 0; };
+function loop(now: number) {
+  const dt = now - last; last = now;
+  const alpha = session.update(Math.min(dt, 250));
+  const t0 = performance.now();
+  renderer.draw(alpha);
+  frames.push(performance.now() - t0);
+  if (frames.length > 600) frames.shift();
+  if ((game.tick & 7) === 0) {
+    const st = renderer.stats();
+    const units = renderer.lastFrame?.entities.length ?? 0;
+    hud.textContent = `Fusion 3D fixture · ${pack.name} · ${mapId} · seed ${seed}\n`
+      + `tick ${game.tick} · entities shown ${units} · checksum ${game.checksum()}\n`
+      + `draw CPU ms p50 ${pct(0.5).toFixed(2)} p95 ${pct(0.95).toFixed(2)} p99 ${pct(0.99).toFixed(2)}\n`
+      + `GPU calls ${st.calls} · tris ${st.triangles} · geos ${st.geometries} · tex ${st.textures}\n`
+      + `drag pan · wheel zoom · [ ] rotate · backslash north`;
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+(window as unknown as { f3d: unknown }).f3d = { game, renderer, frames, pct };
