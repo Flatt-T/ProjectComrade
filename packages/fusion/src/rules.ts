@@ -320,6 +320,23 @@ export interface MapFeature {
   /** Ridges run to this end point. */
   x2?: number; y2?: number;
 }
+/**
+ * F3D ENG-019: authoritative elevation, in integer levels (0..3). Mesas raise
+ * a disc to `level`; each ramp is a one-level-per-cell stair leading out in a
+ * cardinal direction. Ground units can only step between cells whose levels
+ * differ by at most one, so a mesa edge without a ramp is a cliff.
+ */
+export interface MapElevation {
+  mesas: { x: number; y: number; r: number; level: number; ramps: { dx: -1 | 0 | 1; dy: -1 | 0 | 1 }[] }[];
+}
+
+/**
+ * F3D ENG-023 (`fusion-bridge-v1`): a straight bridge between two land
+ * endpoints. Horizontal when y1 === y2, vertical when x1 === x2. Cells strictly
+ * between the endpoints become the deck; `width` cells wide (default 2).
+ */
+export interface MapBridgeDef { x1: number; y1: number; x2: number; y2: number; width?: number }
+
 export interface MapPreset {
   id: string;
   name: string;
@@ -335,6 +352,10 @@ export interface MapPreset {
   fields: MapField[];
   /** Amount of procedural texture variation (decorative terrain sprinkled from features). */
   roughness?: number;
+  /** F3D: authoritative elevation. Omitted = flat (every legacy map). */
+  elevation?: MapElevation;
+  /** F3D: destructible, rebuildable bridges. Omitted = none (every legacy map). */
+  bridges?: MapBridgeDef[];
 }
 
 export interface Mechanics {

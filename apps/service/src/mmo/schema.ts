@@ -744,4 +744,30 @@ export const MMO_MIGRATIONS: { version: number; name: string; sql: string }[] = 
     alter table outbox add column delivery_region_id uuid references region(region_id);
     `,
   },
+  {
+    version: 22,
+    name: 'bridge support-loss recovery records',
+    sql: `
+    -- F3D fusion-bridge-v1 rule 7: a protected entity whose reserved berth was
+    -- unavailable when its bridge span collapsed is preserved in the region sim,
+    -- fenced from commands, and recorded here durably until it is placed. The
+    -- sim remains the only writer of the entity itself; this row is the
+    -- world-authority record operators and recovery tooling act on.
+    create table bridge_support_loss (
+      region_id      uuid not null references region(region_id),
+      entity_id      text not null,
+      player_id      uuid references player(player_id),
+      bridge         integer not null,
+      since_tick     bigint not null,
+      refuge_tx      integer not null default 0,
+      state          text not null check (state in ('RECOVERY_REQUIRED', 'ESCALATED', 'RESOLVED')),
+      created_at     timestamptz not null default clock_timestamp(),
+      escalated_at   timestamptz,
+      resolved_at    timestamptz,
+      resolved_cell  integer,
+      primary key (region_id, entity_id, since_tick)
+    );
+    create index bridge_support_loss_open_idx on bridge_support_loss (region_id) where state <> 'RESOLVED';
+    `,
+  },
 ];

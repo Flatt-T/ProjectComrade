@@ -1,4 +1,4 @@
-import { MapData, passable } from './map.js';
+import { MapData, climbable, passable } from './map.js';
 import { MoveClass, RulePack } from './rules.js';
 
 const DIRS = [[0, -1, 10], [1, 0, 10], [0, 1, 10], [-1, 0, 10], [1, -1, 14], [1, 1, 14], [-1, 1, 14], [-1, -1, 14]] as const;
@@ -92,6 +92,8 @@ export function findPath(pack: RulePack, map: MapData, kind: MoveClass, from: nu
       if (nx < 0 || ny < 0 || nx >= w || ny >= map.h) continue;
       const ni = ny * w + nx;
       if (closed[ni] || !walkable(ni)) continue;
+      // F3D: elevation edges — ground units cannot climb a cliff.
+      if (!climbable(map, cur, ni, kind)) continue;
       // No cutting corners past blocked cells.
       if (dx !== 0 && dy !== 0 && (!walkable(cy * w + nx) || !walkable(ny * w + cx))) continue;
       const speed = pack.terrains[map.terrain[ni]].speed || 100;

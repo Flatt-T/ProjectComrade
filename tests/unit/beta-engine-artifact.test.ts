@@ -2,7 +2,25 @@ import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { engineFingerprint } from '../../apps/service/src/mmo/fingerprints.js';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { VERIFIED_BETA_ENGINES, engineFingerprint } from '../../apps/service/src/mmo/fingerprints.js';
+
+/** The Dockerfile recipe: sha256 over `sha256sum` lines of every compiled engine module, C-sorted. */
+function compiledEngineArtifact(): string {
+  const files: string[] = [];
+  const walk = (rel: string) => {
+    for (const n of readdirSync(rel)) {
+      const r = `${rel}/${n}`;
+      if (statSync(r).isDirectory()) walk(r); else if (n.endsWith('.js')) files.push(r);
+    }
+  };
+  walk('packages/fusion/dist'); walk('packages/contracts/dist');
+  files.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  const lines = files.map(f => `${createHash('sha256').update(readFileSync(f)).digest('hex')}  ${f}
+`).join('');
+  return createHash('sha256').update(lines).digest('hex');
+}
 
 const KNOWN_BYTES = 'd762fef75c1f348ef519cef0b81f28fed42da6189f8005534e16707d1f3221fb';
 const OLD_CHECKPOINT_ENGINE = 'ef42e0e3b2405da1fa149d181c8e4496ba436c85';
@@ -51,5 +69,17 @@ describe('packaged beta engine fingerprint', () => {
     expect(engineFingerprint()).toBe('f'.repeat(40));
     vi.stubEnv('COMRADE_ENGINE_SHA', 'e'.repeat(40));
     expect(engineFingerprint()).toBe('e'.repeat(40));
+  });
+
+  it('maps the verified F3D engine artifact to the existing checkpoint engine', async () => {
+    await packagedBeta('e4434782059c61997720cb649b47b52eb6595e9d34a19648403aad4a4330d55c');
+    expect(engineFingerprint()).toBe(OLD_CHECKPOINT_ENGINE);
+  });
+
+  it('the compiled engine in this checkout is a declared, verified beta artifact', () => {
+    // An engine change must come with cross-engine replay evidence and a new
+    // VERIFIED_BETA_ENGINES entry; otherwise live regions would refuse to start.
+    const digest = compiledEngineArtifact();
+    expect(VERIFIED_BETA_ENGINES.map(v => v.artifact)).toContain(digest);
   });
 });

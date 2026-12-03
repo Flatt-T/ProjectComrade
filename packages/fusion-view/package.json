@@ -1,0 +1,10 @@
+{
+  "name": "@comrade/fusion-view",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Read-only simulation-to-view contract for Fusion renderers (F3D ENG-006).",
+  "scripts": {
+    "clean": "rm -rf dist"
+  }
+}

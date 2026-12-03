@@ -146,3 +146,68 @@ describe('worldgen (PW16)', () => {
     expect([...g2.entities.values()].some(e => e.kind === 'unit' && e.owner === 0)).toBe(true);
   });
 });
+
+describe('F3D bridges in generated persistent regions', () => {
+  const terrainHash = (seed: number, over: Partial<WorldgenSpec> = {}) => {
+    const { map } = generateWorldMap(PACK, specFor(seed, over), seed);
+    let h = 0;
+    for (let i = 0; i < map.terrain.length; i++) h = (Math.imul(h, 31) + map.terrain[i] * 7 + map.res[i]) | 0;
+    return { h, map };
+  };
+
+  it('a stored spec without bridges regenerates the same map with no bridge state', () => {
+    for (const seed of [3, 17, 99]) {
+      const a = terrainHash(seed), b = terrainHash(seed, { bridges: 0 });
+      expect(b.h).toBe(a.h);
+      expect(a.map.deck).toBeUndefined();
+      expect(a.map.bridges).toBeUndefined();
+      expect(specFor(seed).bridges).toBeUndefined();
+    }
+  });
+
+  it('lays deterministic two-lane bridges over real water crossings, fully inside the region', () => {
+    let total = 0;
+    for (const seed of [3, 17, 99, 123, 4242]) {
+      const a = terrainHash(seed, { bridges: 3 }), b = terrainHash(seed, { bridges: 3 });
+      expect(b.h).toBe(a.h);
+      const map = a.map;
+      for (const br of map.bridges ?? []) {
+        total++;
+        for (const s of br.spans) for (const c of s.cells) {
+          expect(isWater(PACK, map, c)).toBe(true);
+          expect(map.deck![c]).toBe(s.index + 1);
+        }
+        for (const c of [...br.ends, ...br.huts]) {
+          const x = c % map.w, y = Math.floor(c / map.w);
+          expect(x > 0 && y > 0 && x < map.w - 1 && y < map.h - 1).toBe(true);
+          expect(passable(PACK, map, c, 'vehicle')).toBe(true);
+          expect(map.resKind[c]).toBe(0);
+        }
+        // Ships still reach every water cell: the deck never blocks navigation.
+        expect(componentCount(map.w, map.h, i => passable(PACK, map, i, 'naval'))).toBe(1);
+      }
+    }
+    expect(total).toBeGreaterThan(0);
+  });
+
+  it('a persistent region with bridges restores its bridges from spec + seed', () => {
+    let seed = 0, spec: WorldgenSpec | undefined;
+    for (const s of [3, 17, 99, 123, 4242]) {
+      const sp = specFor(s, { bridges: 3 });
+      if (generateWorldMap(PACK, sp, s).map.bridges?.length) { seed = s; spec = sp; break; }
+    }
+    expect(spec).toBeTruthy();
+    const setup: GameSetup = {
+      pack: PACK, mapId: 'worldgen', seed, persistent: true, mmo: TUNING, worldgen: spec!,
+      players: [{ name: 'A', faction: PACK.factions[0].id, ai: false }],
+    };
+    const g = new Game(setup);
+    expect(g.bridges.length).toBeGreaterThan(0);
+    g.damageSpan(g.bridges[0], 0, 2400, -1);
+    const copy = restoreGame(captureGame(g, { seed }), [PACK]);
+    expect(copy.map.bridges!.map(b => b.spans.length)).toEqual(g.map.bridges!.map(b => b.spans.length));
+    expect(copy.bridges).toEqual(g.bridges);
+    expect([...copy.map.spanUp!]).toEqual([...g.map.spanUp!]);
+    expect(copy.checksum()).toBe(g.checksum());
+  });
+});

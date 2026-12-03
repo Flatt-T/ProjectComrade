@@ -12,7 +12,7 @@
 // main landmass). Rejected attempts are recorded with reasons so map
 // diagnostics can explain why a seed was refused.
 import { Rng } from './core.js';
-import { MapData, buildableTerrain, isWater, noise, passable, terrainIndex } from './map.js';
+import { MapData, buildableTerrain, isWater, layoutBridges, noise, passable, terrainIndex } from './map.js';
 import type { MapPreset, RulePack } from './rules.js';
 
 export const WORLDGEN_VERSION = 1;
@@ -44,6 +44,12 @@ export interface WorldgenSpec {
   spawnSitesMin: number;
   /** Maximum candidate maps tried before giving up. */
   maxAttempts: number;
+  /**
+   * F3D: destructible bridges laid over straight two-lane water crossings.
+   * Absent on every spec stored before bridges existed, so those regions
+   * regenerate exactly as before. Enabled only by a rules profile that sets it.
+   */
+  bridges?: number;
 }
 
 /** Tunable profile section (contracts `MmoRulesProfile.worldgen`). */
@@ -56,6 +62,8 @@ export interface WorldgenTuning {
   resourceRadius: number;
   spawnSitesMin: number;
   maxAttempts: number;
+  /** F3D bridges per region (omitted = none). */
+  bridges?: number;
 }
 
 export const WORLDGEN_DEFAULT: WorldgenTuning = {
@@ -128,7 +136,52 @@ export function worldgenSpecFor(pack: RulePack, tuning: WorldgenTuning, seed: nu
     rivers: tuning.rivers, resourceClusters: tuning.resourceClusters,
     resourceRadius: tuning.resourceRadius, spawnSitesMin: tuning.spawnSitesMin,
     maxAttempts: tuning.maxAttempts,
+    ...(tuning.bridges ? { bridges: tuning.bridges } : {}),
   };
+}
+
+/**
+ * F3D: find straight two-lane crossings — land, a 2–8 cell water run, land —
+ * matching on two adjacent rows (or columns), with dry approaches beyond both
+ * ends. Picked in a seeded order, at least 12 cells apart, fully inside the
+ * region (the first implementation forbids cross-region bridges).
+ */
+export function findBridgeCrossings(pack: RulePack, map: MapData, count: number, rng: Rng): NonNullable<MapPreset['bridges']> {
+  const { w, h } = map;
+  const land = (x: number, y: number) => x >= 1 && y >= 1 && x < w - 1 && y < h - 1
+    && passable(pack, map, y * w + x, 'vehicle') && !isWater(pack, map, y * w + x);
+  const water = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && isWater(pack, map, y * w + x);
+  const found: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  for (const axis of ['x', 'y'] as const) {
+    const lenA = axis === 'x' ? h : w, lenB = axis === 'x' ? w : h;
+    for (let a = 3; a < lenA - 4; a++) for (let b = 2; b < lenB - 11; b++) {
+      const at = (along: number, lane: number) => axis === 'x' ? [along, a + lane] as const : [a + lane, along] as const;
+      let ok = true, end = -1;
+      for (const lane of [0, 1]) {
+        const [sx, sy] = at(b, lane), [px, py] = at(b - 1, lane);
+        if (!land(sx, sy) || !land(px, py)) { ok = false; break; }
+        let k = b + 1;
+        while (k < lenB && water(...at(k, lane))) k++;
+        const run = k - b - 1;
+        if (run < 2 || run > 8 || !land(...at(k, lane)) || !land(...at(k + 1, lane))) { ok = false; break; }
+        if (end >= 0 && end !== k) { ok = false; break; }
+        end = k;
+      }
+      if (!ok) continue;
+      const [x1, y1] = at(b, 0), [x2, y2] = at(end, 0);
+      found.push({ x1, y1, x2, y2 });
+    }
+  }
+  // Seeded shuffle, then greedy spacing.
+  for (let i = found.length - 1; i > 0; i--) { const j = rng.int(i + 1); [found[i], found[j]] = [found[j], found[i]]; }
+  const picked: typeof found = [];
+  for (const f of found) {
+    if (picked.length >= count) break;
+    const cx = (f.x1 + f.x2) / 2, cy = (f.y1 + f.y2) / 2;
+    if (picked.some(p => Math.hypot((p.x1 + p.x2) / 2 - cx, (p.y1 + p.y2) / 2 - cy) < 12)) continue;
+    picked.push(f);
+  }
+  return picked;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,6 +283,7 @@ function nearbyResources(map: MapData, i: number, r: number): number {
 
 function viableSpawnCell(pack: RulePack, map: MapData, i: number, resRadius: number): boolean {
   return passable(pack, map, i, 'vehicle') && buildableTerrain(pack, map, i)
+    && !map.corridor?.[i] // bridge approaches and huts are never a settlement site
     && nearbyResources(map, i, resRadius + 8) > 0;
 }
 
@@ -343,6 +397,7 @@ function scatterResources(pack: RulePack, map: MapData, spec: WorldgenSpec, rng:
         const i = y * spec.width + x;
         const terrain = pack.terrains[map.terrain[i]];
         if (!terrain.vehicle || (terrain.buildable && pack.mechanics.buildOn?.includes(terrain.id))) continue;
+        if (map.corridor?.[i]) continue; // bridge approaches and huts stay clear
         const d = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
         const edge = spec.resourceRadius + ((noise(x, y, spec.version + c) % 3) - 1) * 0.6;
         if (d > edge) continue;
@@ -418,6 +473,14 @@ export function generateWorldMap(pack: RulePack, spec: WorldgenSpec, seed: numbe
       reasons.push('no water cells');
     }
 
+    // F3D: bridges over water crossings, after the water network is final and
+    // before resources and spawn sites (corridors stay clear of both).
+    let bridgeDefs: NonNullable<MapPreset['bridges']> = [];
+    if (spec.bridges) {
+      bridgeDefs = findBridgeCrossings(pack, map, spec.bridges, new Rng(attemptSeed ^ 0x2b1d9e5));
+      if (bridgeDefs.length) layoutBridges(pack, map, bridgeDefs, `worldgen ${seed.toString(16)}`);
+    }
+
     const landOk = (i: number) => passable(pack, map, i, 'vehicle');
     const land = components(map, landOk);
 
@@ -458,6 +521,7 @@ export function generateWorldMap(pack: RulePack, spec: WorldgenSpec, seed: numbe
       id: 'worldgen', name: `Frontier ${seed.toString(16)}`, description: 'Procedurally generated persistent region',
       width: spec.width, height: spec.height, maxPlayers: 16, base: spec.landTerrain,
       starts: anchors, features: [], fields: [],
+      ...(bridgeDefs.length ? { bridges: bridgeDefs } : {}),
     };
     map.starts = anchors;
     return {

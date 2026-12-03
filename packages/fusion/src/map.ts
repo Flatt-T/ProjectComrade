@@ -19,7 +19,33 @@ export interface MapData {
   /** Decorative variation for the renderer, 0..255. */
   decor: Uint8Array;
   starts: { x: number; y: number }[];
+  /** F3D ENG-019: elevation level per cell (absent on flat legacy maps). */
+  height?: Uint8Array;
+  /** F3D ENG-023: global span index + 1 for bridge deck cells, 0 elsewhere. */
+  deck?: Int16Array;
+  /** Per span: 1 while its deck carries ground traffic, 0 once destroyed. Mutable sim state. */
+  spanUp?: Uint8Array;
+  /** Infrastructure corridor (deck approaches and repair huts): never buildable. */
+  corridor?: Uint8Array;
+  /** Static bridge geometry, regenerated from the preset. */
+  bridges?: BridgeLayout[];
 }
+
+export interface BridgeLayout {
+  id: number;
+  axis: 'x' | 'y';
+  /** Deck height in elevation levels (the higher endpoint). */
+  level: number;
+  /** Spans in order along the bridge; `index` is the global span index used by `deck`. */
+  spans: { index: number; cells: number[] }[];
+  /** Repair hut cells, one beside each endpoint. */
+  huts: number[];
+  /** Land endpoint cells, for refuge and approach. */
+  ends: number[];
+}
+
+/** Cells per bridge span along its length (fusion-bridge-v1). */
+export const BRIDGE_SPAN_LENGTH = 4;
 
 /** Order-independent integer noise, so generation never depends on iteration order. */
 export function noise(x: number, y: number, seed: number): number {
@@ -109,10 +135,122 @@ export function generateMap(pack: RulePack, preset: MapPreset, seed: number): Ma
   for (const s of map.starts) for (let y = s.y - 2; y <= s.y + 4; y++) for (let x = s.x - 2; x <= s.x + 4; x++) {
     if (x >= 0 && y >= 0 && x < w && y < h) { map.res[y * w + x] = 0; map.resKind[y * w + x] = 0; }
   }
+  if (preset.elevation) applyElevation(map, preset);
+  if (preset.bridges?.length) layoutBridges(pack, map, preset.bridges, preset.id);
   map.resHome.set(map.resKind);
   map.resCap.set(map.res);
   for (let i = 0; i < size; i++) map.decor[i] = noise(i % w, Math.floor(i / w), seed + 13);
   return map;
+}
+
+function applyElevation(map: MapData, preset: MapPreset) {
+  const { w, h } = map;
+  const height = map.height = new Uint8Array(w * h);
+  const raise = (x: number, y: number, lv: number) => {
+    if (x < 0 || y < 0 || x >= w || y >= h) return;
+    const i = y * w + x;
+    if (lv > height[i]) height[i] = lv;
+  };
+  for (const m of preset.elevation!.mesas) {
+    const level = Math.max(0, Math.min(3, m.level | 0));
+    for (let y = m.y - m.r; y <= m.y + m.r; y++) for (let x = m.x - m.r; x <= m.x + m.r; x++) {
+      if ((x - m.x) ** 2 + (y - m.y) ** 2 <= m.r * m.r) raise(x, y, level);
+    }
+    // Ramps: a three-cell-wide stair, one level per cell, from the rim outward.
+    for (const r of m.ramps) {
+      for (let k = 0; k <= level; k++) {
+        const cx = m.x + r.dx * (m.r + k), cy = m.y + r.dy * (m.r + k);
+        for (let s = -1; s <= 1; s++) raise(cx + (r.dx === 0 ? s : 0), cy + (r.dy === 0 ? s : 0), level - k);
+      }
+    }
+  }
+}
+
+/** Lay `defs` onto the map: deck, spans, huts, corridor (also used by worldgen). */
+export function layoutBridges(pack: RulePack, map: MapData, defs: NonNullable<MapPreset['bridges']>, label: string) {
+  const { w, h } = map;
+  const water = pack.terrains.findIndex(t => t.water);
+  const land = pack.terrains.findIndex(t => t.vehicle && t.foot && !t.water && t.buildable);
+  if (water < 0 || land < 0) throw new Error(`Pack ${pack.id} needs water and buildable land terrain for bridges`);
+  map.deck = new Int16Array(w * h);
+  map.corridor = new Uint8Array(w * h);
+  map.bridges = [];
+  const height = map.height;
+  let spanIndex = 0;
+  const at = (x: number, y: number) => y * w + x;
+  const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h;
+  for (const [id, b] of defs.entries()) {
+    const axis: 'x' | 'y' = b.y1 === b.y2 ? 'x' : 'y';
+    if (axis === 'y' && b.x1 !== b.x2) throw new Error(`Bridge ${id} on ${label} must be straight`);
+    const width = b.width ?? 2;
+    const len = axis === 'x' ? b.x2 - b.x1 : b.y2 - b.y1;
+    if (len < 2) throw new Error(`Bridge ${id} on ${label} is too short`);
+    // Lateral offsets across the deck, and a cell at (along, across).
+    const cell = (along: number, across: number) => axis === 'x' ? [b.x1 + along, b.y1 + across] : [b.x1 + across, b.y1 + along];
+    const spans: BridgeLayout['spans'] = [];
+    for (let a = 1; a < len; a += BRIDGE_SPAN_LENGTH) {
+      const cells: number[] = [];
+      for (let k = a; k < Math.min(len, a + BRIDGE_SPAN_LENGTH); k++) for (let c = 0; c < width; c++) {
+        const [x, y] = cell(k, c);
+        if (!inside(x, y)) throw new Error(`Bridge ${id} on ${label} leaves the map`);
+        const i = at(x, y);
+        map.terrain[i] = water; // the deck spans open water; ships pass beneath
+        map.res[i] = 0; map.resKind[i] = 0;
+        map.deck[i] = spanIndex + 1;
+        cells.push(i);
+      }
+      spans.push({ index: spanIndex++, cells });
+    }
+    const ends: number[] = [], huts: number[] = [];
+    for (const along of [0, len]) {
+      const out = along === 0 ? -1 : 1;
+      for (let c = 0; c < width; c++) {
+        for (const step of [0, out]) {
+          const [x, y] = cell(along + step, c);
+          if (!inside(x, y)) continue;
+          const i = at(x, y);
+          if (map.terrain[i] === water) map.terrain[i] = land;
+          map.res[i] = 0; map.resKind[i] = 0;
+          map.corridor[i] = 1;
+          if (step === 0) ends.push(i);
+        }
+      }
+      // The repair hut sits beside the endpoint, just off the deck line.
+      const [hx, hy] = cell(along, -1);
+      if (inside(hx, hy)) {
+        const i = at(hx, hy);
+        if (map.terrain[i] === water) map.terrain[i] = land;
+        map.res[i] = 0; map.resKind[i] = 0;
+        map.corridor[i] = 1;
+        huts.push(i);
+      }
+    }
+    // ENG-045 / ADR 016: a bridge is authored wholly inside one region. Its
+    // deck, ends, approaches and huts keep off the region edge, which is where
+    // cross-region departures happen; a bridge there would be a seam bridge,
+    // which this world topology does not support.
+    for (const c of [...spans.flatMap(sp => sp.cells), ...ends, ...huts]) {
+      const x = c % w, y = Math.floor(c / w);
+      if (x < 1 || y < 1 || x > w - 2 || y > h - 2) throw new Error(`Bridge ${id} on ${label} touches the region edge: cross-region bridges are not authorable (ADR 016)`);
+    }
+    for (let i = 0; i < w * h; i++) {
+      if (!map.corridor[i]) continue;
+      const x = i % w, y = Math.floor(i / w);
+      if (x < 1 || y < 1 || x > w - 2 || y > h - 2) throw new Error(`Bridge ${id} on ${label} has an approach on the region edge: cross-region bridges are not authorable (ADR 016)`);
+    }
+    const level = height ? Math.max(...ends.map(i => height[i])) : 0;
+    // The deck is level with its banks, so traffic steps straight on and off.
+    if (height) for (const s of spans) for (const i of s.cells) height[i] = level;
+    map.bridges.push({ id, axis, level, spans, huts, ends });
+  }
+  map.spanUp = new Uint8Array(spanIndex).fill(1);
+}
+
+/** F3D ENG-019: can a ground unit step between two adjacent cells? */
+export function climbable(map: MapData, a: number, b: number, kind: MoveClass): boolean {
+  if (!map.height || kind === 'aircraft' || kind === 'naval') return true;
+  // A deck carries traffic at the bridge level; its ends meet the banks.
+  return Math.abs(map.height[a] - map.height[b]) <= 1;
 }
 
 export function inBounds(map: MapData, x: number, y: number): boolean {
@@ -120,6 +258,10 @@ export function inBounds(map: MapData, x: number, y: number): boolean {
 }
 
 export function terrainPassable(pack: RulePack, map: MapData, i: number, kind: MoveClass): boolean {
+  // F3D bridges: an intact deck carries foot and wheeled/tracked traffic over
+  // the water below; a destroyed span carries nothing. Ships still sail under.
+  const d = map.deck ? map.deck[i] : 0;
+  if (d && (kind === 'infantry' || kind === 'vehicle') && map.spanUp![d - 1] === 1) return true;
   const t = pack.terrains[map.terrain[i]];
   switch (kind) {
     case 'infantry': return t.foot;
