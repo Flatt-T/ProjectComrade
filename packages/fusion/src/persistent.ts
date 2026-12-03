@@ -155,7 +155,11 @@ export function captureGame(game: Game, meta: SnapshotMeta): string {
       pending: [...internals.pending.entries()].sort((a, b) => a[0] - b[0]),
       consents: game.consents.map(c => ({ ...c })),
       captureEvents: game.captureEvents.map(e => ({ ...e })),
-      ...(game.bridges.length ? { bridges: game.bridges.map(b => ({ ...b, spans: [...b.spans], job: b.job && { ...b.job, targets: [...b.job.targets] } })) } : {}),
+      ...(game.bridges.length ? {
+        bridges: game.bridges.map(b => ({ ...b, spans: [...b.spans], job: b.job && { ...b.job, targets: [...b.job.targets] } })),
+        refuges: game.refuges.map(r => ({ ...r })), supportLoss: game.supportLoss.map(s => ({ ...s })),
+        refugeSeq: (game as unknown as { refugeSeq: number }).refugeSeq,
+      } : {}),
       map: { occupied: i32ToB64(game.map.occupied), res: u16ToB64(game.map.res), resKind: bytesToB64(game.map.resKind), concrete: bytesToB64(game.map.concrete) },
     },
   };
@@ -237,6 +241,12 @@ export function restoreGame(json: string, packs: RulePack[]): Game {
   const bridgeState = (snap.state as { bridges?: Game['bridges'] }).bridges;
   g.bridges = bridgeState ?? (map.bridges ?? []).map(b => ({ id: b.id, spans: b.spans.map(() => BRIDGE_V1.spanHp), job: null, revision: 0, jobSeq: 0 }));
   for (const b of g.bridges as Game['bridges']) map.bridges![b.id].spans.forEach((s, k) => { map.spanUp![s.index] = b.spans[k] > 0 ? 1 : 0; });
+  const st = snap.state as { refuges?: Game['refuges']; supportLoss?: Game['supportLoss']; refugeSeq?: number };
+  g.refuges = st.refuges ?? [];
+  g.supportLoss = st.supportLoss ?? [];
+  g.refugeSeq = st.refugeSeq ?? 0;
+  // Transient audit feed, drained by the runner; never restored.
+  g.bridgeEvents = [];
   g.projectiles = snap.state.projectiles;
   g.worms = snap.state.worms;
   g.strikes = snap.state.strikes;

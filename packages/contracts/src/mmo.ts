@@ -571,6 +571,8 @@ export type MmoSimAction =
   | { t: 'guard' | 'scatter' | 'stop' | 'deploy'; entityIds: MmoId[] }
   | { t: 'harvest'; entityIds: MmoId[]; x: number; y: number; lock?: boolean }
   | { t: 'enter'; entityIds: MmoId[]; targetId: MmoId }
+  /** F3D: send an Engineer to a bridge's repair hut (fusion-bridge-v1). */
+  | { t: 'repairBridge'; entityIds: MmoId[]; bridge: number }
   | { t: 'build'; item: string }
   | { t: 'cancel'; item: string }
   | { t: 'place'; item: string; x: number; y: number }
@@ -865,7 +867,7 @@ const uuid = (x: unknown): x is MmoId => isUuid(x);
 const counterField = (x: unknown): x is Counter => { try { parseCounter(x); return true; } catch { return false; } };
 const faction = (x: unknown): x is Faction => typeof x === 'string' && /^[a-z0-9-]{2,24}$/.test(x);
 
-const SIM_KINDS = new Set(['move', 'attackMove', 'attack', 'fireAt', 'guard', 'scatter', 'stop', 'deploy', 'harvest', 'enter', 'build', 'cancel', 'place', 'repair', 'rally', 'super']);
+const SIM_KINDS = new Set(['move', 'attackMove', 'attack', 'fireAt', 'guard', 'scatter', 'stop', 'deploy', 'harvest', 'enter', 'repairBridge', 'build', 'cancel', 'place', 'repair', 'rally', 'super']);
 const WORLD_KINDS = new Set(['sell', 'pack', 'unpack', 'redeploy', 'barterOffer', 'barterAccept', 'barterDecline', 'barterCancel',
   'selectShield', 'clearShield', 'endRecovery', 'settle', 'chat', 'ping', 'objectiveClaim', 'engineerRequest', 'engineerConsent', 'engineerCancel', 'engineerConsentList',
   'allianceCreate', 'allianceInvite', 'allianceJoin', 'allianceLeave', 'allianceKick',
@@ -920,6 +922,7 @@ export function parseMmoAction(value: unknown): MmoAction {
     case 'guard': case 'scatter': case 'stop': case 'deploy': needIds(); return { t, entityIds: v.entityIds } as MmoAction;
     case 'harvest': needIds(); needCell(); return { t, entityIds: v.entityIds, x: v.x, y: v.y, lock: v.lock === true } as MmoAction;
     case 'enter': needIds(); if (!uuid(v.targetId)) throw new Error('Enter requires a target'); return { t, entityIds: v.entityIds, targetId: v.targetId } as MmoAction;
+    case 'repairBridge': needIds(); if (!Number.isInteger(v.bridge) || (v.bridge as number) < 0 || (v.bridge as number) > 255) throw new Error('repairBridge requires a bridge'); return { t, entityIds: v.entityIds, bridge: v.bridge } as MmoAction;
     case 'build': case 'cancel': if (!str(v.item, 64) || !/^[a-z0-9:@-]{1,64}$/.test(v.item)) throw new Error('Invalid item'); return { t, item: v.item } as MmoAction;
     case 'place': if (!str(v.item, 64) || !/^[a-z0-9:@-]{1,64}$/.test(v.item)) throw new Error('Invalid item'); needCell(); return { t, item: v.item, x: v.x, y: v.y } as MmoAction;
     case 'repair': if (!uuid(v.entityId)) throw new Error('Repair requires an entity'); return { t, entityId: v.entityId } as MmoAction;

@@ -68,3 +68,35 @@ export function bridgeQuote(state: BridgeState): { targets: number[]; cost: numb
     ticks: destroyed ? BRIDGE_V1.rebuildTicks : BRIDGE_V1.repairTicks,
   };
 }
+
+/** A durable entry-bank berth held for a protected bridge occupant (reserved refuge). */
+export interface Refuge {
+  /** Transaction id, unique per game. */
+  tx: number;
+  /** The protected root (a unit, or protected cargo of a vulnerable carrier). */
+  entity: number;
+  bridge: number;
+  /** Entry endpoint cell the berth was chosen from. */
+  end: number;
+  berth: number;
+  tick: number;
+}
+
+/** A protected entity whose berth was unavailable at collapse: fenced, retried each tick. */
+export interface SupportLoss { entity: number; bridge: number; tick: number; tx: number }
+
+export interface BridgeEvent {
+  tick: number;
+  kind: 'collapse' | 'jobStart' | 'jobAbort' | 'jobDone' | 'refugeReserved' | 'refugeReleased' | 'refugeDenied'
+    | 'refuge' | 'supportLoss' | 'supportLossResolved';
+  bridge: number;
+  span?: number;
+  entity?: number;
+  owner?: number;
+  by?: number;
+  cell?: number;
+  cost?: number;
+  job?: number;
+  tx?: number;
+  reason?: string;
+}

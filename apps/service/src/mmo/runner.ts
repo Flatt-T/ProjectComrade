@@ -187,7 +187,7 @@ interface TransferArrival {
 
 const SIM_ACTIONS = new Set([
   'move', 'attackMove', 'attack', 'fireAt', 'guard', 'scatter', 'stop', 'deploy',
-  'harvest', 'enter', 'build', 'cancel', 'place', 'repair', 'rally', 'super',
+  'harvest', 'enter', 'repairBridge', 'build', 'cancel', 'place', 'repair', 'rally', 'super',
 ]);
 
 export class RegionRunner {
@@ -1500,8 +1500,15 @@ export class RegionRunner {
   private async drainGameEvents(): Promise<void> {
     const g = this.game;
     if (!g || this.epoch === undefined || !this.region?.world_id) {
-      if (g) { g.siteEvents.length = 0; g.salvageEvents.length = 0; g.departEvents.length = 0; }
+      if (g) { g.siteEvents.length = 0; g.salvageEvents.length = 0; g.departEvents.length = 0; g.bridgeEvents.length = 0; }
       return;
+    }
+    // F3D bridges: collapses, repair jobs and reserved-refuge transactions are
+    // deterministic results of journaled inputs; record them for audit.
+    for (const ev of g.bridgeEvents.splice(0)) {
+      const playerId = ev.owner !== undefined && ev.owner >= 0 ? [...this.slotByPlayer].find(([, s]) => s === ev.owner)?.[0] : undefined;
+      this.opts.log('bridge-event', { regionId: this.opts.regionId, ...ev, ...(playerId ? { playerId } : {}),
+        ...(ev.entity !== undefined ? { entityId: mmoEntityId(this.opts.regionId, ev.entity) } : {}) });
     }
     const siteEvents = g.siteEvents.splice(0);
     const collects = g.salvageEvents.splice(0).filter(e => e.kind === 'collect');
@@ -1887,6 +1894,10 @@ export class RegionRunner {
         const e = ids(a.entityIds as string[]); const target = one(a.targetId as string);
         if (!e || target === null) return null;
         return { t: 'enter', ids: e, target };
+      }
+      case 'repairBridge': {
+        const e = ids(a.entityIds as string[]); if (!e) return null;
+        return { t: 'repairBridge', ids: e, bridge: a.bridge as number };
       }
       case 'build': case 'cancel':
         return { t: action.t, item: a.item as string };

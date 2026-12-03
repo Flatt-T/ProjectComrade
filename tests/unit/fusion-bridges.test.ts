@@ -96,11 +96,6 @@ describe('Twin Fords geometry (ENG-019 / ENG-023)', () => {
       expect(g.map.deck).toBeUndefined();
     }
   });
-
-  it('bridges stay skirmish-only until the persistent refuge protocol exists', () => {
-    expect(() => new Game({ pack: PACK, mapId: 'twin-fords', seed: 1, persistent: true, players: [
-      { name: 'A', faction: PACK.factions[0].id, ai: false }] })).toThrow(/persistent/);
-  });
 });
 
 describe('collapse (ENG-024)', () => {
@@ -132,17 +127,26 @@ describe('collapse (ENG-024)', () => {
     expect(passable(g.pack, g.map, span.cells[0], 'naval')).toBe(true);
   });
 
-  it('a protected occupant survives through the ordinary damage path and is moved to a bank, never left on the deck', () => {
+  it('a protected occupant with no reservation is fenced as support-lost, never deleted, then placed on a bank', () => {
     const g = fords();
     const layout = g.map.bridges![0];
     const tankType = typeWhere(g, d => d.kind === 'vehicle' && !!d.weapon && !d.harvester);
+    // Spawned straight onto the deck: it never passed admission, so it has no berth.
     const guarded = g.spawnUnit(tankType, 0, layout.spans[0].cells[0]);
     guarded.invulnUntil = g.tick + 1000;
+    const before = g.entities.size;
     g.damageSpan(g.bridges[0], 0, BRIDGE_V1.spanHp, 1);
     expect(guarded.hp).toBe(guarded.maxHp);
+    expect(g.supportLoss.map(s => s.entity)).toEqual([guarded.id]);
+    expect(guarded.heldUntil).toBeGreaterThan(g.tick + 1e9);
+    expect(g.bridgeEvents.some(e => e.kind === 'supportLoss' && e.entity === guarded.id)).toBe(true);
+    g.step();
+    expect(g.supportLoss).toEqual([]);
+    expect(guarded.heldUntil).toBe(0);
     const c = g.cellOf(guarded);
     expect(g.map.deck![c]).toBe(0);
     expect(passable(g.pack, g.map, c, 'vehicle')).toBe(true);
+    expect(g.entities.size).toBe(before);
   });
 
   it('a planned route over a span that collapses is abandoned, never walked', () => {
@@ -287,5 +291,169 @@ describe('save and replay (ENG-026)', () => {
     expect(passable(copy.pack, copy.map, g.map.bridges![0].spans[1].cells[0], 'vehicle')).toBe(false);
     expect(copy.checksum()).toBe(g.checksum());
     expect(LEPTONS).toBe(256);
+  });
+});
+
+describe('reserved refuge (fusion-bridge-v1 protection protocol)', () => {
+  const tankOf = (g: Game) => typeWhere(g, d => d.kind === 'vehicle' && !!d.weapon && !d.harvester && !d.engineer);
+  function driveOn(g: Game, unitCell: number, to: { x: number; y: number }, protect: (e: ReturnType<Game['spawnUnit']>) => void) {
+    const t = g.spawnUnit(tankOf(g), 0, unitCell);
+    protect(t);
+    g.enqueue(0, { t: 'move', ids: [t.id], x: to.x, y: to.y });
+    return t;
+  }
+  const onDeckOf = (g: Game, id: number) => !!g.map.deck![g.cellOf(g.entities.get(id)!)];
+
+  it('reserves an entry-bank berth before a protected unit drives on, and relocates it there exactly on collapse', () => {
+    const g = fords();
+    const layout = g.map.bridges![1];
+    const t = driveOn(g, g.cellIndex(23, 30), { x: 31, y: 30 }, e => { e.invulnUntil = 1e6; });
+    let i = 0;
+    while (!onDeckOf(g, t.id) && i++ < 400) g.step();
+    expect(onDeckOf(g, t.id)).toBe(true);
+    const ref = g.refuges.find(r => r.entity === t.id)!;
+    expect(ref).toBeTruthy();
+    expect(ref.bridge).toBe(1);
+    const berth = cellXY(g, ref.berth), end = cellXY(g, ref.end);
+    expect(g.map.deck![ref.berth]).toBe(0);
+    expect(g.map.corridor![ref.berth]).toBe(0);
+    expect(Math.max(Math.abs(berth.x - end.x), Math.abs(berth.y - end.y))).toBeLessThanOrEqual(BRIDGE_V1.refugeRadius);
+    expect(berth.x).toBeLessThan(28); // the west (entry) bank
+    // The berth cannot be built on while reserved.
+    const smallest = Object.values(g.pack.structures).find(s => s.w === 1 && s.h === 1 && !s.onWater)!;
+    expect(g.canPlace(g.players[0], smallest.id, berth.x, berth.y, true)).toBe(false);
+    const hp = t.hp, xp = t.xp, rank = t.rank;
+    const span = layout.spans.findIndex(s => s.cells.includes(g.cellOf(t)));
+    g.damageSpan(g.bridges[1], span, BRIDGE_V1.spanHp, 1);
+    expect(g.entities.get(t.id)).toBe(t);
+    expect(g.cellOf(t)).toBe(ref.berth);
+    expect([t.hp, t.xp, t.rank]).toEqual([hp, xp, rank]);
+    expect(t.path).toEqual([]);
+    expect(g.refuges.some(r => r.entity === t.id)).toBe(false);
+    expect(g.bridgeEvents.some(e => e.kind === 'refuge' && e.entity === t.id && e.cell === ref.berth)).toBe(true);
+  });
+
+  it('refuses a protected unit with no possible berth, with a reason and nothing reserved', () => {
+    const g = fords();
+    const layout = g.map.bridges![1];
+    // Fill every candidate berth on the west bank with parked units.
+    const end = layout.ends.find(c => cellXY(g, c).x < 30)!;
+    const { x: ex, y: ey } = cellXY(g, end);
+    const inf = typeWhere(g, d => d.kind === 'infantry' && !d.engineer);
+    for (let y = ey - BRIDGE_V1.refugeRadius; y <= ey + BRIDGE_V1.refugeRadius; y++) for (let x = ex - BRIDGE_V1.refugeRadius; x <= ex + BRIDGE_V1.refugeRadius; x++) {
+      const c = g.cellIndex(x, y);
+      if (!g.map.deck![c] && !g.map.corridor![c] && passable(g.pack, g.map, c, 'vehicle') && !g.unitInCell(c)) g.spawnUnit(inf, 1, c);
+    }
+    const t = driveOn(g, end, { x: 31, y: 30 }, e => { e.invulnUntil = 1e6; });
+    for (let i = 0; i < 120; i++) { g.step(); expect(onDeckOf(g, t.id)).toBe(false); }
+    expect(g.refuges).toEqual([]);
+    expect(g.effects.some(e => e.item === 'bridge:NO_REFUGE')).toBe(true);
+    expect(g.bridgeEvents.some(e => e.kind === 'refugeDenied' && e.entity === t.id)).toBe(true);
+  });
+
+  it('a vulnerable carrier dies normally while its protected passenger detaches to its own berth', () => {
+    const g = fords();
+    const carrier = g.spawnUnit(tankOf(g), 0, g.cellIndex(23, 30));
+    const rider = g.spawnUnit(typeWhere(g, d => d.kind === 'infantry' && !d.engineer), 0, g.cellIndex(23, 30));
+    rider.invulnUntil = 1e6;
+    carrier.passengers = [rider.id]; rider.carriedBy = carrier.id;
+    g.enqueue(0, { t: 'move', ids: [carrier.id], x: 31, y: 30 });
+    let i = 0;
+    while (!onDeckOf(g, carrier.id) && i++ < 400) g.step();
+    const ref = g.refuges.find(r => r.entity === rider.id)!;
+    expect(ref).toBeTruthy();
+    expect(g.refuges.some(r => r.entity === carrier.id)).toBe(false);
+    const span = g.map.bridges![1].spans.findIndex(s => s.cells.includes(g.cellOf(carrier)));
+    g.damageSpan(g.bridges[1], span, BRIDGE_V1.spanHp, 1);
+    expect(carrier.hp).toBe(0);
+    expect(rider.hp).toBeGreaterThan(0);
+    expect(rider.carriedBy).toBe(0);
+    expect(g.cellOf(rider)).toBe(ref.berth);
+    // One rider, not two.
+    expect([...g.entities.values()].filter(e => e.id === rider.id)).toHaveLength(1);
+  });
+
+  it('a berth lost before collapse fences the entity as support-lost until a berth is free, then places it once', () => {
+    const g = fords();
+    const t = driveOn(g, g.cellIndex(23, 30), { x: 31, y: 30 }, e => { e.invulnUntil = 1e6; });
+    let i = 0;
+    while (!onDeckOf(g, t.id) && i++ < 400) g.step();
+    const ref = g.refuges.find(r => r.entity === t.id)!;
+    // Failure injection: something illegally occupies the reserved berth.
+    const squatter = g.spawnUnit(typeWhere(g, d => d.kind === 'infantry' && !d.engineer), 1, ref.berth);
+    squatter.heldUntil = 1e9;
+    const span = g.map.bridges![1].spans.findIndex(s => s.cells.includes(g.cellOf(t)));
+    const count = g.entities.size;
+    g.damageSpan(g.bridges[1], span, BRIDGE_V1.spanHp, 1);
+    expect(g.supportLoss.map(s => s.entity)).toEqual([t.id]);
+    expect(g.entities.get(t.id)).toBe(t);
+    // Fenced: orders do nothing while support-lost.
+    g.enqueue(0, { t: 'move', ids: [t.id], x: 10, y: 30 });
+    g.step();
+    // The protocol retries each tick and places it at the next valid berth.
+    expect(g.supportLoss).toEqual([]);
+    expect(g.map.deck![g.cellOf(t)]).toBe(0);
+    expect(g.cellOf(t)).not.toBe(ref.berth);
+    expect(g.entities.size).toBe(count);
+    expect(g.bridgeEvents.filter(e => e.kind === 'supportLossResolved' && e.entity === t.id)).toHaveLength(1);
+  });
+
+  it('crossing to the far bank releases the reservation; losing protection releases it too', () => {
+    const g = fords();
+    const t = driveOn(g, g.cellIndex(23, 30), { x: 40, y: 30 }, e => { e.invulnUntil = 1e6; });
+    let i = 0;
+    while (g.cellOf(t) % g.map.w < 37 && i++ < 900) g.step();
+    steps(g, 3);
+    expect(g.refuges).toEqual([]);
+    expect(g.bridgeEvents.some(e => e.kind === 'refugeReleased' && e.entity === t.id)).toBe(true);
+    const u = driveOn(g, g.cellIndex(23, 12), { x: 31, y: 12 }, e => { e.invulnUntil = g.tick + 200; });
+    i = 0;
+    while (!onDeckOf(g, u.id) && i++ < 400) g.step();
+    expect(g.refuges.some(r => r.entity === u.id)).toBe(true);
+    while (g.tick < u.invulnUntil + 2) g.step();
+    expect(g.refuges.some(r => r.entity === u.id)).toBe(false);
+  });
+
+  it('the protection predicate agrees with the ordinary damage path for every protection kind', () => {
+    const g = new Game({ pack: PACK, mapId: 'twin-fords', seed: 2, persistent: true, worms: 0, players: [
+      { name: 'A', faction: PACK.factions[0].id, ai: false }, { name: 'B', faction: PACK.factions[1].id, ai: false }] });
+    const tank = tankOf(g), inf = typeWhere(g, d => d.kind === 'infantry' && !d.engineer);
+    const cases: [string, () => ReturnType<Game['spawnUnit']>][] = [
+      ['plain', () => g.spawnUnit(tank, 0, g.cellIndex(10, 20))],
+      ['invulnerable', () => { const e = g.spawnUnit(tank, 0, g.cellIndex(11, 20)); e.invulnUntil = 1e6; return e; }],
+      ['recovery', () => { const e = g.spawnUnit(tank, 0, g.cellIndex(12, 20)); e.recoveryProtected = true; return e; }],
+      ['newcomer', () => { const e = g.spawnUnit(tank, 1, g.cellIndex(13, 20)); g.players[1].newcomerProtected = true; return e; }],
+      ['protected cargo', () => {
+        const c = g.spawnUnit(tank, 0, g.cellIndex(14, 20)); const p = g.spawnUnit(inf, 0, g.cellIndex(14, 20));
+        p.recoveryProtected = true; c.passengers = [p.id]; p.carriedBy = c.id; return c;
+      }],
+    ];
+    for (const [name, make] of cases) {
+      const e = make();
+      const predicted = g.environmentProtected(e);
+      g.damage(e, e.hp, -1);
+      expect([name, e.hp > 0]).toEqual([name, predicted]);
+      g.players[1].newcomerProtected = false;
+    }
+  });
+
+  it('persistent worlds accept bridges, and refuges and support-loss records survive snapshot restore', () => {
+    const g = new Game({ pack: PACK, mapId: 'twin-fords', seed: 8, persistent: true, worms: 0, players: [
+      { name: 'A', faction: PACK.factions[0].id, ai: false }, { name: 'B', faction: PACK.factions[1].id, ai: false }] });
+    expect(g.bridges).toHaveLength(3);
+    const t = g.spawnUnit(tankOf(g), 0, g.cellIndex(23, 30));
+    t.recoveryProtected = true;
+    g.enqueue(0, { t: 'move', ids: [t.id], x: 31, y: 30 });
+    let i = 0;
+    while (!g.map.deck![g.cellOf(t)] && i++ < 400) g.step();
+    expect(g.refuges).toHaveLength(1);
+    const copy = restoreGame(captureGame(g, { seed: 8 }), registryPacks());
+    expect(copy.refuges).toEqual(g.refuges);
+    expect(copy.checksum()).toBe(g.checksum());
+    const span = g.map.bridges![1].spans.findIndex(s => s.cells.includes(g.cellOf(t)));
+    for (const game of [g, copy]) game.damageSpan(game.bridges[1], span, BRIDGE_V1.spanHp, 1);
+    for (let k = 0; k < 60; k++) { g.step(); copy.step(); expect(copy.checksum()).toBe(g.checksum()); }
+    expect(copy.entities.get(t.id)!.recoveryProtected).toBe(true);
+    expect(copy.cellOf(copy.entities.get(t.id)!)).toBe(g.cellOf(t));
   });
 });
