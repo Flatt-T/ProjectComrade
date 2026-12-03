@@ -6,7 +6,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { WORLDGEN_VERSION, buildableTerrain, generateMap, generateWorldMap, packById, passable, worldgenSpecFor, worldPack, type RulePack, type WorldgenSpec } from '@comrade/fusion';
 import { MMO_WORLDGEN_DEFAULT, PERSISTENT_RULES_V1, spawnRegionInBand, type MmoRulesProfile } from '@comrade/contracts';
 
-import { placeNewRegion } from './layout.js';
+import { createInNextTile, worldSeedFor } from './layout.js';
 
 /** Bridges laid over water crossings in each newly generated frontier region. */
 export const FRONTIER_BRIDGES = 3;
@@ -94,11 +94,17 @@ export async function ensureSpawnRegion(args: {
   // regenerate identical terrain. Diagnostics record which attempts were
   // rejected so bad generations are explainable after the fact.
   const seed = randomInt(1, 0x7fffffff);
+  const tuning = rules.worldgen ?? MMO_WORLDGEN_DEFAULT;
+  // THU-2943: the region takes the next tile of the seamless world and samples
+  // the shared world terrain at that tile, so it meets its neighbours with
+  // matching land and water. The tile is reserved before generation.
+  return createInNextTile(args.worldId, async tile => {
   // F3D (owner decision, 3 December 2026): new frontier regions are generated
   // with bridges. The count lives in each region's own stored worldgen spec —
   // not the world-wide rules profile — so regions created before this keep
   // their exact spec and content fingerprint, and only new regions change.
-  const worldgen = { ...worldgenSpecFor(pack, rules.worldgen ?? MMO_WORLDGEN_DEFAULT, seed), bridges: rules.worldgen?.bridges ?? FRONTIER_BRIDGES };
+  const world = { seed: worldSeedFor(args.worldId), ox: tile.x * tuning.width, oy: tile.y * tuning.height };
+  const worldgen = { ...worldgenSpecFor(pack, tuning, seed, world), bridges: rules.worldgen?.bridges ?? FRONTIER_BRIDGES };
   const gen = generateWorldMap(pack, worldgen, seed);
   const sim = {
     packId: pack.id, mapId: 'worldgen', seed, worldgen, players,
@@ -111,6 +117,8 @@ export async function ensureSpawnRegion(args: {
         version: WORLDGEN_VERSION,
         acceptedAttempt: gen.report.attempts.length - 1,
         landBridges: gen.report.landBridges,
+        seamless: gen.report.seamless === true,
+        tile,
         rejected: gen.report.attempts.filter(a => a.reasons.length),
       },
     },
@@ -120,9 +128,8 @@ export async function ensureSpawnRegion(args: {
     // region start instead of silently reinterpreting the journal.
     fingerprints: regionFingerprints(sim as RegionSimSpec, rules),
   });
-  // THU-2943: the new region takes its place in the seamless world layout.
-  await placeNewRegion(args.worldId, region.region_id);
-  return { region, created: true };
+  return { regionId: region.region_id, result: { region, created: true } };
+  });
 }
 
 /** Convenience for tests and provisioning: does a world have any region yet? */

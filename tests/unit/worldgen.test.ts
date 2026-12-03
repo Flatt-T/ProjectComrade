@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLASSIC_PACKS, Game, WORLDGEN_DEFAULT, WORLDGEN_VERSION, buildableTerrain,
-  captureGame, generateWorldMap, isWater, passable, restoreGame, worldgenSpecFor,
+  captureGame, generateWorldMap, isWater, passable, restoreGame, worldTerrainAt, worldgenSpecFor,
   type GameSetup, type MmoTuning, type WorldgenSpec,
 } from '../../packages/fusion/src/index';
 
@@ -209,5 +209,48 @@ describe('F3D bridges in generated persistent regions', () => {
     expect(copy.bridges).toEqual(g.bridges);
     expect([...copy.map.spanUp!]).toEqual([...g.map.spanUp!]);
     expect(copy.checksum()).toBe(g.checksum());
+  });
+});
+
+describe('THU-2943 seamless terrain', () => {
+  const WORLD_SEED = 424242;
+  const tileSpec = (tx: number, ty: number): WorldgenSpec => worldgenSpecFor(PACK, WORLDGEN_DEFAULT, 1000 + tx * 7 + ty,
+    { seed: WORLD_SEED, ox: tx * WORLDGEN_DEFAULT.width, oy: ty * WORLDGEN_DEFAULT.height });
+
+  it('every border-band cell of neighbouring seamless regions is the one shared world field', () => {
+    let checked = 0, pairs = 0;
+    for (const [ax, ay, bx, by] of [[0, 0, 1, 0], [0, 0, 0, 1], [1, 0, 1, 1], [-1, 2, 0, 2]] as const) {
+      const sa = tileSpec(ax, ay), sb = tileSpec(bx, by);
+      const A = generateWorldMap(PACK, sa, 1000 + ax * 7 + ay), B = generateWorldMap(PACK, sb, 1000 + bx * 7 + by);
+      if (!A.report.seamless || !B.report.seamless) continue; // fell back to an island: nothing shared
+      pairs++;
+      const w = sa.width, h = sa.height;
+      for (let k = 0; k < (bx > ax ? h : w); k++) for (let d = 0; d < 2; d++) {
+        // The two band columns (or rows) on each side of the seam.
+        const [axl, ayl] = bx > ax ? [w - 1 - d, k] : [k, h - 1 - d];
+        const [bxl, byl] = bx > ax ? [d, k] : [k, d];
+        expect(A.map.terrain[ayl * w + axl]).toBe(worldTerrainAt(PACK, sa, sa.world!.ox + axl, sa.world!.oy + ayl));
+        expect(B.map.terrain[byl * w + bxl]).toBe(worldTerrainAt(PACK, sb, sb.world!.ox + bxl, sb.world!.oy + byl));
+        // And both regions read the same field at the same global cell.
+        expect(worldTerrainAt(PACK, sa, sb.world!.ox + bxl, sb.world!.oy + byl)).toBe(B.map.terrain[byl * w + bxl]);
+        checked++;
+      }
+    }
+    expect(pairs).toBeGreaterThan(0);
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  it('a seamless spec regenerates identically from spec + seed', () => {
+    const s = tileSpec(2, -1);
+    const a = generateWorldMap(PACK, s, 55), b = generateWorldMap(PACK, s, 55);
+    expect(Buffer.from(a.map.terrain)).toEqual(Buffer.from(b.map.terrain));
+  });
+
+  it('specs without a world offset paint exactly as before', () => {
+    for (const seed of [3, 17, 99]) {
+      const s = specFor(seed);
+      expect(s.world).toBeUndefined();
+      expect(generateWorldMap(PACK, s, seed).report.seamless).toBeUndefined();
+    }
   });
 });

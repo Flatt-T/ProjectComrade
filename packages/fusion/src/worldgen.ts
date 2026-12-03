@@ -50,6 +50,12 @@ export interface WorldgenSpec {
    * regenerate exactly as before. Enabled only by a rules profile that sets it.
    */
   bridges?: number;
+  /**
+   * THU-2943 seamless world: sample the shared world terrain at this region's
+   * tile offset (cells) instead of a self-contained island, so neighbouring
+   * regions meet with matching terrain. Absent on every earlier spec.
+   */
+  world?: { seed: number; ox: number; oy: number };
 }
 
 /** Tunable profile section (contracts `MmoRulesProfile.worldgen`). */
@@ -87,6 +93,8 @@ export interface WorldgenReport {
   attempts: WorldgenAttempt[];
   /** Choke-point diagnostic: cells where the main landmass narrows between water. */
   landBridges: number;
+  /** THU-2943: true when the map was painted from the shared world field. */
+  seamless?: boolean;
 }
 
 export interface WorldgenResult {
@@ -117,12 +125,14 @@ function blockCandidates(pack: RulePack): string[] {
  * derived deterministically from the seed: the primary land stays stable, the
  * biome patch terrain and block scatter rotate through the pack's candidates.
  */
-export function worldgenSpecFor(pack: RulePack, tuning: WorldgenTuning, seed: number): WorldgenSpec {
+export function worldgenSpecFor(pack: RulePack, tuning: WorldgenTuning, seed: number, world?: WorldgenSpec['world']): WorldgenSpec {
   const land = landCandidates(pack);
   const landTerrain = land[0] ?? pack.terrains.find(t => t.buildable)?.id ?? pack.terrains[0].id;
   const waterTerrain = pack.terrains.find(t => t.water)?.id;
   if (!waterTerrain) throw new Error(`pack ${pack.id} has no water terrain for worldgen`);
-  const rng = new Rng(seed ^ 0x5bd1e995);
+  // Seamless regions share the world's terrain palette, so neighbours paint the
+  // same terrain at the same global cell; island regions keep their own.
+  const rng = new Rng((world ? world.seed : seed) ^ 0x5bd1e995);
   const biomePool = land.filter(id => id !== landTerrain);
   const blockPool = blockCandidates(pack);
   return {
@@ -137,6 +147,7 @@ export function worldgenSpecFor(pack: RulePack, tuning: WorldgenTuning, seed: nu
     resourceRadius: tuning.resourceRadius, spawnSitesMin: tuning.spawnSitesMin,
     maxAttempts: tuning.maxAttempts,
     ...(tuning.bridges ? { bridges: tuning.bridges } : {}),
+    ...(world ? { world: { ...world } } : {}),
   };
 }
 
@@ -332,6 +343,9 @@ function countLandBridges(pack: RulePack, map: MapData): number {
 // Generation
 // ---------------------------------------------------------------------------
 
+/** Width of the border band restored from the shared world field (seamless regions). */
+const SEAM_BAND = 2;
+
 function paintAttempt(pack: RulePack, spec: WorldgenSpec, seed: number): { map: MapData; landCells: number; waterCells: number } {
   const w = spec.width, h = spec.height;
   const size = w * h;
@@ -351,27 +365,61 @@ function paintAttempt(pack: RulePack, spec: WorldgenSpec, seed: number): { map: 
   let landCells = 0, waterCells = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
-    const elev = heightAt(x, y, seed);
-    let t: number;
-    if (elev < spec.seaLevel) { t = waterT; waterCells++; }
-    else {
-      landCells++;
-      t = landT;
-      // Coast edge: land cells touching water read as shore.
-      let nearWater = false;
-      for (const [dx, dy] of DIRS8) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) { nearWater = true; break; }
-        if (heightAt(nx, ny, seed) < spec.seaLevel) { nearWater = true; break; }
-      }
-      if (nearWater) t = shoreT;
-      else if (biomeT >= 0 && vnoise(x, y, seed ^ 0x7f4a7c15, 18) > 205) t = biomeT;
-      else if (blockT >= 0 && vnoise(x, y, seed ^ 0x2c1b3d59, 9) > 232) t = blockT;
-    }
+    const t = paintCell(spec, x, y, seed, landT, shoreT, biomeT, blockT, waterT);
+    if (t === waterT) waterCells++; else landCells++;
     map.terrain[i] = t;
-    map.decor[i] = noise(x, y, seed + 13);
+    map.decor[i] = spec.world ? noise(spec.world.ox + x, spec.world.oy + y, spec.world.seed + 13) : noise(x, y, seed + 13);
   }
   return { map, landCells, waterCells };
+}
+
+/**
+ * One cell's terrain. A seamless spec samples the shared world field at the
+ * region's offset, and its map edge is not a coast: the land continues into
+ * the neighbouring region. A self-contained spec paints the original island
+ * exactly as before (coast edge: land cells touching water or the map edge
+ * read as shore).
+ */
+function paintCell(spec: WorldgenSpec, x: number, y: number, seed: number, landT: number, shoreT: number, biomeT: number, blockT: number, waterT: number): number {
+  const wd = spec.world;
+  const gx = wd ? wd.ox + x : x, gy = wd ? wd.oy + y : y, s = wd ? wd.seed : seed;
+  if (heightAt(gx, gy, s) < spec.seaLevel) return waterT;
+  for (const [dx, dy] of DIRS8) {
+    const nx = x + dx, ny = y + dy;
+    if (!wd && (nx < 0 || ny < 0 || nx >= spec.width || ny >= spec.height)) return shoreT;
+    if (heightAt(gx + dx, gy + dy, s) < spec.seaLevel) return shoreT;
+  }
+  if (biomeT >= 0 && vnoise(gx, gy, s ^ 0x7f4a7c15, 18) > 205) return biomeT;
+  if (blockT >= 0 && vnoise(gx, gy, s ^ 0x2c1b3d59, 9) > 232) return blockT;
+  return landT;
+}
+
+/**
+ * The shared world field's terrain index at global cell (gx, gy) for a
+ * seamless spec — what every region agrees on at its borders, and what a
+ * client can draw for land just beyond the current region.
+ */
+export function worldTerrainAt(pack: RulePack, spec: WorldgenSpec, gx: number, gy: number): number {
+  if (!spec.world) throw new Error('worldTerrainAt needs a seamless spec');
+  const landT = terrainIndex(pack, spec.landTerrain);
+  const shoreT = spec.shoreTerrain ? terrainIndex(pack, spec.shoreTerrain) : landT;
+  const biomeT = spec.biomeTerrain ? terrainIndex(pack, spec.biomeTerrain) : -1;
+  const blockT = spec.blockTerrain ? terrainIndex(pack, spec.blockTerrain) : -1;
+  return paintCell(spec, gx - spec.world.ox, gy - spec.world.oy, 0, landT, shoreT, biomeT, blockT, terrainIndex(pack, spec.waterTerrain));
+}
+
+/** Seamless regions: restore the border band from the shared field after local carving. */
+function restoreSeamBand(pack: RulePack, spec: WorldgenSpec, map: MapData): void {
+  const landT = terrainIndex(pack, spec.landTerrain);
+  const shoreT = spec.shoreTerrain ? terrainIndex(pack, spec.shoreTerrain) : landT;
+  const biomeT = spec.biomeTerrain ? terrainIndex(pack, spec.biomeTerrain) : -1;
+  const blockT = spec.blockTerrain ? terrainIndex(pack, spec.blockTerrain) : -1;
+  const waterT = terrainIndex(pack, spec.waterTerrain);
+  const { w, h } = map;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (Math.min(x, y, w - 1 - x, h - 1 - y) >= SEAM_BAND) continue;
+    map.terrain[y * w + x] = paintCell(spec, x, y, 0, landT, shoreT, biomeT, blockT, waterT);
+  }
 }
 
 function scatterResources(pack: RulePack, map: MapData, spec: WorldgenSpec, rng: Rng): void {
@@ -421,7 +469,11 @@ export function generateWorldMap(pack: RulePack, spec: WorldgenSpec, seed: numbe
   const attempts: WorldgenAttempt[] = [];
   for (let a = 0; a < spec.maxAttempts; a++) {
     const attemptSeed = (seed + a * 0x9e3779b9) | 0;
-    const { map, landCells, waterCells } = paintAttempt(pack, spec, attemptSeed);
+    // A seamless spec gets one attempt on the shared world field; if that tile
+    // cannot host players it falls back to a self-contained island (reported).
+    const useWorld = !!spec.world && a === 0;
+    const paintSpec = useWorld ? spec : { ...spec, world: undefined };
+    const { map, landCells, waterCells } = paintAttempt(pack, paintSpec, attemptSeed);
     const reasons: string[] = [];
 
     // Decorative rivers first: inland channels to the map edge. They can create
@@ -475,6 +527,9 @@ export function generateWorldMap(pack: RulePack, spec: WorldgenSpec, seed: numbe
 
     // F3D: bridges over water crossings, after the water network is final and
     // before resources and spawn sites (corridors stay clear of both).
+    // Seamless: carving above may have touched the border; restore it from the
+    // shared field so both sides of every seam agree exactly.
+    if (useWorld) restoreSeamBand(pack, spec, map);
     let bridgeDefs: NonNullable<MapPreset['bridges']> = [];
     if (spec.bridges) {
       bridgeDefs = findBridgeCrossings(pack, map, spec.bridges, new Rng(attemptSeed ^ 0x2b1d9e5));
@@ -526,7 +581,7 @@ export function generateWorldMap(pack: RulePack, spec: WorldgenSpec, seed: numbe
     map.starts = anchors;
     return {
       map, preset,
-      report: { spec, attempts, landBridges: countLandBridges(pack, map) },
+      report: { spec, attempts, landBridges: countLandBridges(pack, map), ...(spec.world ? { seamless: useWorld } : {}) },
     };
   }
   const why = attempts.map(a => `#${a.attempt}: ${a.reasons.join('; ') || 'ok?'}`).join(' | ');
