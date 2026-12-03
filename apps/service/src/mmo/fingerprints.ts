@@ -37,12 +37,34 @@ export interface RegionFingerprints {
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
-// These 38 compiled Fusion and contracts modules matched in the two deployed
-// beta images. This is the historical engine ID already in their checkpoints.
-const VERIFIED_BETA_ENGINE = {
-  artifact: 'd762fef75c1f348ef519cef0b81f28fed42da6189f8005534e16707d1f3221fb',
-  checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
-};
+/**
+ * Compiled engine artifacts verified to replay existing beta regions exactly,
+ * mapped to the historical engine ID already stored in those regions'
+ * checkpoints and fingerprints. An artifact is added only with recorded
+ * evidence; any other compiled engine pins to its own digest, so an
+ * unverified engine change fails region start cleanly (FINGERPRINT_MISMATCH)
+ * instead of reinterpreting journals. `tests/unit/beta-engine-artifact.test.ts`
+ * fails when the engine in the checkout is not declared here.
+ */
+export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngine: string; evidence: string }[] = [
+  {
+    // #128: these 38 compiled Fusion and contracts modules matched in the two
+    // deployed beta images.
+    artifact: 'd762fef75c1f348ef519cef0b81f28fed42da6189f8005534e16707d1f3221fb',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'identical compiled modules in the two deployed beta images (#128)',
+  },
+  {
+    // F3D stack (3D view, elevation, bridges, reserved refuge), 39 modules.
+    // scripts/engine-compat/engine-replay.mjs: replay-identical to d762… from
+    // genesis (120 checksums over 3,000 ticks) and when resuming d762…
+    // snapshots, on a td preset with four AIs, a td frontier with AIs and a
+    // mashup-world frontier; regions without bridges/elevation gain no new state.
+    artifact: 'e4434782059c61997720cb649b47b52eb6595e9d34a19648403aad4a4330d55c',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
+  },
+];
 
 export function engineFingerprint(): string {
   const explicit = process.env.COMRADE_ENGINE_SHA?.trim();
@@ -51,7 +73,7 @@ export function engineFingerprint(): string {
   if (betaDeployment() && artifactPath) {
     const digest = readFileSync(artifactPath, 'utf8').trim();
     if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid beta engine artifact fingerprint');
-    return digest === VERIFIED_BETA_ENGINE.artifact ? VERIFIED_BETA_ENGINE.checkpointEngine : digest;
+    return VERIFIED_BETA_ENGINES.find(v => v.artifact === digest)?.checkpointEngine ?? digest;
   }
   return process.env.COMRADE_COMMIT?.trim() || 'dev';
 }

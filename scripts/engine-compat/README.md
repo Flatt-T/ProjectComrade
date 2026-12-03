@@ -1,0 +1,17 @@
+# Engine compatibility evidence
+
+Persistent regions pin the compiled engine artifact in their content fingerprint (PW33). A build whose compiled Fusion and contracts modules differ from a region's pinned engine refuses to start that region. To ship an engine change to beta without stranding existing regions, prove that the new engine replays them identically, then declare it in `VERIFIED_BETA_ENGINES` (`apps/service/src/mmo/fingerprints.ts`).
+
+1. Build the reference engine (the currently deployed commit) in a separate worktree: `pnpm --filter @comrade/contracts build && pnpm --filter @comrade/fusion build`.
+2. Check the reference artifact with `node scripts/engine-compat/artifact.mjs <referenceRoot>`. It must print the deployed digest. This validates the local recipe against the Dockerfile's.
+3. Record the reference streams with `node scripts/engine-compat/engine-replay.mjs record <referenceRoot> ref.json`.
+4. Verify the candidate with `node scripts/engine-compat/engine-replay.mjs verify <candidateRoot> ref.json`. Every scenario must report IDENTICAL from genesis and when resuming from the reference snapshots.
+5. Hash the candidate with `node scripts/engine-compat/artifact.mjs <candidateRoot>`, then add the digest with its evidence to `VERIFIED_BETA_ENGINES`.
+
+`tests/unit/beta-engine-artifact.test.ts` fails if the engine in the checkout has not been declared.
+
+## Recorded runs
+
+| Candidate artifact | Reference | Result |
+| --- | --- | --- |
+| `e4434782059c…` (F3D stack, 39 modules) | `d762fef75c1f…` (beta 846ef4b, reproduced locally) | td preset with 4 AIs, td frontier with AIs, mashup frontier: genesis IDENTICAL (120 checksums / 3,000 ticks) and resume-from-reference-snapshot IDENTICAL; no bridge or elevation state in legacy regions |
