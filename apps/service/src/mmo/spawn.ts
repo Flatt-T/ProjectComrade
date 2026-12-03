@@ -6,6 +6,8 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { WORLDGEN_VERSION, buildableTerrain, generateMap, generateWorldMap, packById, passable, worldgenSpecFor, worldPack, type RulePack, type WorldgenSpec } from '@comrade/fusion';
 import { MMO_WORLDGEN_DEFAULT, PERSISTENT_RULES_V1, spawnRegionInBand, type MmoRulesProfile } from '@comrade/contracts';
 
+import { placeNewRegion } from './layout.js';
+
 /** Bridges laid over water crossings in each newly generated frontier region. */
 export const FRONTIER_BRIDGES = 3;
 import { mmoOne, mmoQuery } from './db.js';
@@ -118,6 +120,8 @@ export async function ensureSpawnRegion(args: {
     // region start instead of silently reinterpreting the journal.
     fingerprints: regionFingerprints(sim as RegionSimSpec, rules),
   });
+  // THU-2943: the new region takes its place in the seamless world layout.
+  await placeNewRegion(args.worldId, region.region_id);
   return { region, created: true };
 }
 

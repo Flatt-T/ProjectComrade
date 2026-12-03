@@ -14,4 +14,5 @@ Persistent regions pin the compiled engine artifact in their content fingerprint
 
 | Candidate artifact | Reference | Result |
 | --- | --- | --- |
+| `667e04b36b0d…` (seamless hand-over: `depart` exit cell) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |
 | `e4434782059c…` (F3D stack, 39 modules) | `d762fef75c1f…` (beta 846ef4b, reproduced locally) | td preset with 4 AIs, td frontier with AIs, mashup frontier: genesis IDENTICAL (120 checksums / 3,000 ticks) and resume-from-reference-snapshot IDENTICAL; no bridge or elevation state in legacy regions |

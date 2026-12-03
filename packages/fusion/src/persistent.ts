@@ -235,6 +235,8 @@ export function restoreGame(json: string, packs: RulePack[]): Game {
     // legacy intent-1 orders permissive and pre-binding grants comparable only
     // against generation-0 buildings.
     e.enterOwner = typeof e.enterOwner === 'number' ? e.enterOwner : -1;
+    // Snapshots predating THU-2943 seam crossings lack the requested edge cell.
+    e.departCell = typeof e.departCell === 'number' ? e.departCell : -1;
     e.ownerGen = typeof e.ownerGen === 'number' ? e.ownerGen : 0;
   }
   // F3D bridges: geometry regenerated with the map; HP, jobs and revision restored.

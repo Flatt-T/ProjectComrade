@@ -22,6 +22,7 @@ import {
 } from '@comrade/contracts';
 import type { WorldActionHandler, WorldHandlerResult } from './runner.js';
 import { MmoStoreError } from './store.js';
+import { neighbourRegion } from './layout.js';
 import {
   allianceCreate, allianceInvite, allianceJoin, allianceLeave, allianceKick,
   allianceSetPermissions, allianceDisband, allianceForPlayer, allianceMembers, setAutoRepair,
@@ -1019,6 +1020,43 @@ export function createWorldHandler(rules: MmoRulesProfile = PERSISTENT_RULES_V1)
             result: { accepted: true, transferId: row.transfer_id, state: row.state },
             sim: [{ slot: e.owner, command: { t: 'depart', ids: [sim] } }],
           };
+        }
+        case 'seamMove': {
+          // THU-2943: the same fenced transfer as regionTransfer, but the
+          // destination comes from the world layout and the unit leaves through
+          // the named edge cell — there is no player-visible region at all.
+          const game = ctx.game?.();
+          if (!game) return { result: { accepted: false, reason: 'NO_REGION_SIM' } };
+          const dest = await neighbourRegion(ctx.regionId, action.edge, tx);
+          if (!dest) return { result: { accepted: false, reason: 'WORLD_EDGE' } };
+          const { rows: destRows } = await tx.query<{ lifecycle: string }>('select lifecycle from region where region_id = $1', [dest]);
+          if (!destRows[0] || destRows[0].lifecycle === 'failed') return { result: { accepted: false, reason: 'DEST_UNAVAILABLE' } };
+          const { w, h } = game.map;
+          const along = Math.max(0, Math.min((action.edge === 'north' || action.edge === 'south' ? w : h) - 1, action.along));
+          const exitCell = action.edge === 'north' ? along : action.edge === 'south' ? (h - 1) * w + along
+            : action.edge === 'west' ? along * w : along * w + (w - 1);
+          const sims: { slot: number; command: Command }[] = [];
+          const moved: { entityId: string; transferId: string; deduplicated?: boolean }[] = [];
+          for (const entityId of action.entityIds) {
+            const sim = ctx.simIdFor?.(entityId);
+            const e = sim === null || sim === undefined ? undefined : game.entities.get(sim);
+            if (!e || e.hp <= 0 || e.kind !== 'unit' || e.carriedBy) continue;
+            if (game.players[e.owner]?.pid !== ctx.playerId) continue;
+            const existing = await liveTransferForEntity(entityId, tx);
+            if (existing) { moved.push({ entityId, transferId: existing.transfer_id, deduplicated: true }); continue; }
+            const transferId = randomUUID();
+            await createTransfer({
+              transferId, entityId, sourceRegionId: ctx.regionId, destRegionId: dest, sourceEpoch: ctx.epoch,
+              payload: {
+                simId: sim, ownerPid: ctx.playerId, manifest: game.transferManifest(e),
+                seam: { edge: action.edge, along, ...(action.toX !== undefined ? { toX: action.toX, toY: action.toY } : {}) },
+              },
+            }, tx);
+            moved.push({ entityId, transferId });
+            sims.push({ slot: e.owner, command: { t: 'depart', ids: [sim!], cell: exitCell } });
+          }
+          if (!moved.length) return { result: { accepted: false, reason: 'NOTHING_TO_MOVE' } };
+          return { result: { accepted: true, moved }, sim: sims };
         }
         case 'regionTransferCancel': {
           const existing = await liveTransferForEntity(action.entityId, tx);

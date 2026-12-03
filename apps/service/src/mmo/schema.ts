@@ -770,4 +770,23 @@ export const MMO_MIGRATIONS: { version: number; name: string; sql: string }[] = 
     create index bridge_support_loss_open_idx on bridge_support_loss (region_id) where state <> 'RESOLVED';
     `,
   },
+  {
+    version: 23,
+    name: 'seamless world region layout',
+    sql: `
+    -- THU-2943: regions become an invisible partition of one continuous world.
+    -- Each region owns one tile of a world-level grid; crossing an edge hands a
+    -- unit to the region on the neighbouring tile. Pre-layout regions are kept
+    -- unchanged and embedded as 'legacy' tiles; new regions are 'contiguous'.
+    create table world_tile (
+      world_id    uuid not null references world(world_id),
+      region_id   uuid not null unique references region(region_id),
+      tile_x      integer not null,
+      tile_y      integer not null,
+      kind        text not null check (kind in ('legacy', 'contiguous')),
+      created_at  timestamptz not null default clock_timestamp(),
+      primary key (world_id, tile_x, tile_y)
+    );
+    `,
+  },
 ];
