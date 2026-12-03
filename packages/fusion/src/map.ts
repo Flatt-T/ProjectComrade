@@ -136,7 +136,7 @@ export function generateMap(pack: RulePack, preset: MapPreset, seed: number): Ma
     if (x >= 0 && y >= 0 && x < w && y < h) { map.res[y * w + x] = 0; map.resKind[y * w + x] = 0; }
   }
   if (preset.elevation) applyElevation(map, preset);
-  if (preset.bridges?.length) layoutBridges(pack, map, preset);
+  if (preset.bridges?.length) layoutBridges(pack, map, preset.bridges, preset.id);
   map.resHome.set(map.resKind);
   map.resCap.set(map.res);
   for (let i = 0; i < size; i++) map.decor[i] = noise(i % w, Math.floor(i / w), seed + 13);
@@ -166,7 +166,8 @@ function applyElevation(map: MapData, preset: MapPreset) {
   }
 }
 
-function layoutBridges(pack: RulePack, map: MapData, preset: MapPreset) {
+/** Lay `defs` onto the map: deck, spans, huts, corridor (also used by worldgen). */
+export function layoutBridges(pack: RulePack, map: MapData, defs: NonNullable<MapPreset['bridges']>, label: string) {
   const { w, h } = map;
   const water = pack.terrains.findIndex(t => t.water);
   const land = pack.terrains.findIndex(t => t.vehicle && t.foot && !t.water && t.buildable);
@@ -178,12 +179,12 @@ function layoutBridges(pack: RulePack, map: MapData, preset: MapPreset) {
   let spanIndex = 0;
   const at = (x: number, y: number) => y * w + x;
   const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h;
-  for (const [id, b] of preset.bridges!.entries()) {
+  for (const [id, b] of defs.entries()) {
     const axis: 'x' | 'y' = b.y1 === b.y2 ? 'x' : 'y';
-    if (axis === 'y' && b.x1 !== b.x2) throw new Error(`Bridge ${id} on ${preset.id} must be straight`);
+    if (axis === 'y' && b.x1 !== b.x2) throw new Error(`Bridge ${id} on ${label} must be straight`);
     const width = b.width ?? 2;
     const len = axis === 'x' ? b.x2 - b.x1 : b.y2 - b.y1;
-    if (len < 2) throw new Error(`Bridge ${id} on ${preset.id} is too short`);
+    if (len < 2) throw new Error(`Bridge ${id} on ${label} is too short`);
     // Lateral offsets across the deck, and a cell at (along, across).
     const cell = (along: number, across: number) => axis === 'x' ? [b.x1 + along, b.y1 + across] : [b.x1 + across, b.y1 + along];
     const spans: BridgeLayout['spans'] = [];
@@ -191,7 +192,7 @@ function layoutBridges(pack: RulePack, map: MapData, preset: MapPreset) {
       const cells: number[] = [];
       for (let k = a; k < Math.min(len, a + BRIDGE_SPAN_LENGTH); k++) for (let c = 0; c < width; c++) {
         const [x, y] = cell(k, c);
-        if (!inside(x, y)) throw new Error(`Bridge ${id} on ${preset.id} leaves the map`);
+        if (!inside(x, y)) throw new Error(`Bridge ${id} on ${label} leaves the map`);
         const i = at(x, y);
         map.terrain[i] = water; // the deck spans open water; ships pass beneath
         map.res[i] = 0; map.resKind[i] = 0;
@@ -223,6 +224,19 @@ function layoutBridges(pack: RulePack, map: MapData, preset: MapPreset) {
         map.corridor[i] = 1;
         huts.push(i);
       }
+    }
+    // ENG-045 / ADR 016: a bridge is authored wholly inside one region. Its
+    // deck, ends, approaches and huts keep off the region edge, which is where
+    // cross-region departures happen; a bridge there would be a seam bridge,
+    // which this world topology does not support.
+    for (const c of [...spans.flatMap(sp => sp.cells), ...ends, ...huts]) {
+      const x = c % w, y = Math.floor(c / w);
+      if (x < 1 || y < 1 || x > w - 2 || y > h - 2) throw new Error(`Bridge ${id} on ${label} touches the region edge: cross-region bridges are not authorable (ADR 016)`);
+    }
+    for (let i = 0; i < w * h; i++) {
+      if (!map.corridor[i]) continue;
+      const x = i % w, y = Math.floor(i / w);
+      if (x < 1 || y < 1 || x > w - 2 || y > h - 2) throw new Error(`Bridge ${id} on ${label} has an approach on the region edge: cross-region bridges are not authorable (ADR 016)`);
     }
     const level = height ? Math.max(...ends.map(i => height[i])) : 0;
     // The deck is level with its banks, so traffic steps straight on and off.

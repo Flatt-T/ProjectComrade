@@ -8,6 +8,7 @@ import {
   Entity, Game, PACKS, QueueKind, WORLD_PACK_ID, registryPacks, restoreGame,
 } from '../../../packages/fusion/src/index';
 import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
+import { BRIDGE_V1, bridgeQuote } from '../../../packages/fusion/src/bridges';
 import { type ViewControl, createBattleView, preferredView, savePreferredView, webglAvailable } from './view3d';
 import { MmoConnection, PersistentSession, SnapshotState } from './mmo';
 import { MASHUP_SLOT_IDS, mmoEntityId } from '@comrade/contracts';
@@ -772,6 +773,19 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
     if (mods.alt && units.length) {
       session.issue({ t: 'move', ids: units.map(u => u.id), x: Math.max(0, cell.x), y: Math.max(0, cell.y) });
       mark('#7dff7a'); return;
+    }
+    // F3D: an Engineer sent onto a damaged bridge (deck or hut) repairs it — a journaled order.
+    if (units.length && cell.x >= 0 && cell.y >= 0 && cell.x < game.map.w && cell.y < game.map.h) {
+      const at = cell.y * game.map.w + cell.x;
+      const bridge = game.map.bridges?.find(b => b.huts.includes(at) || b.spans.some(sp => sp.cells.includes(at)));
+      const engineer = units.find(u => pack.units[u.type].engineer);
+      const state = bridge && game.bridges[bridge.id];
+      if (bridge && engineer && state && state.spans.some(hp => hp < BRIDGE_V1.spanHp)) {
+        session.issue({ t: 'repairBridge', ids: [engineer.id], bridge: bridge.id });
+        const q = bridgeQuote(state);
+        flashNotice(q ? `Engineer to the bridge hut: repair costs ${q.cost}` : 'Engineer to the bridge hut');
+        mark('#e8c040'); return;
+      }
     }
     if (target && target.kind === 'structure' && units.length) {
       const sdef = pack.structures[target.type];

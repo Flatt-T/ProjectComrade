@@ -1,6 +1,6 @@
 import { Hasher, LEPTONS, Rng, cellCenter, dist, facingDelta, facingTo, toCell } from './core.js';
 import { MapData, buildableTerrain, climbable, generateMap, inBounds, isWater, passable, resourceIndex, terrainPassable } from './map.js';
-import { BRIDGE_V1, type BridgeState, bridgeQuote } from './bridges.js';
+import { BRIDGE_V1, type BridgeEvent, type BridgeState, type Refuge, type SupportLoss, bridgeQuote } from './bridges.js';
 import { generateWorldMap, type WorldgenReport, type WorldgenSpec } from './worldgen.js';
 import { findPath, nearestCell } from './path.js';
 import { Doctrine, FactionDef, InfiltrationEffect, MapPreset, MoveClass, QueueKind, RulePack, StructureDef, SuperweaponDef, TargetKind, UnitDef, WeaponDef, factionCanUse, prereqsMet, structurePrereqRoles, weaponCanTarget } from './rules.js';
@@ -693,6 +693,13 @@ export class Game {
   crates: Crate[] = [];
   /** F3D: dynamic bridge state (fusion-bridge-v1); empty on every legacy map. */
   bridges: BridgeState[] = [];
+  /** F3D reserved refuge: entry-bank berths held for protected deck occupants. */
+  refuges: Refuge[] = [];
+  /** F3D: protected occupants whose berth was lost at collapse, fenced until placed. */
+  supportLoss: SupportLoss[] = [];
+  /** Transient audit feed for the persistent runner (drained, never snapshotted). */
+  readonly bridgeEvents: BridgeEvent[] = [];
+  private refugeSeq = 0;
   /** PW24: skirmish salvage setting (classic matches); persistent uses mmo.salvage. */
   private classicSalvage?: { percentOfCost: number; decaySeconds: number };
   /** PW24: skirmish capturable-site count range (classic matches). */
@@ -746,9 +753,6 @@ export class Game {
     this.mapPreset = preset;
     this.map = map;
     if (map.bridges?.length) {
-      // The reserved-refuge protocol for protected persistent assets (COMRADE
-      // 21 bridge contract) is not implemented; bridges stay skirmish-only.
-      if (setup.persistent) throw new Error('Bridges are not yet supported in persistent worlds');
       this.bridges = map.bridges.map(b => ({ id: b.id, spans: b.spans.map(() => BRIDGE_V1.spanHp), job: null, revision: 0, jobSeq: 0 }));
     }
     this.rng = new Rng(setup.seed);
@@ -886,7 +890,24 @@ export class Game {
       return;
     }
     if (cmd.t === 'setNewcomerProtection') {
-      if (this.persistent) { const p = this.players[cmd.slot]; if (p) p.newcomerProtected = cmd.on; }
+      if (this.persistent) {
+        const p = this.players[cmd.slot];
+        if (p) {
+          // F3D rule 4: the grant is a world-authority decision and cannot be vetoed
+          // here, so reserve berths for this player's deck occupants as it lands.
+          // Any that cannot be reserved are recorded; a collapse then takes the
+          // fenced support-loss path for them rather than losing them.
+          if (cmd.on && !p.newcomerProtected && this.bridges.length) {
+            p.newcomerProtected = true;
+            for (const e of [...this.entities.values()].sort((a, b) => a.id - b.id)) {
+              if (e.owner === p.slot && e.kind === 'unit' && e.hp > 0 && !e.carriedBy && !this.ensureRefuge(e)) {
+                this.bridgeEvents.push({ tick: this.tick, kind: 'refugeMissing', bridge: this.bridgeAtCell(this.cellOf(e))!.state.id, entity: e.id, owner: e.owner, reason: 'newcomer' });
+              }
+            }
+          }
+          p.newcomerProtected = cmd.on;
+        }
+      }
       return;
     }
     if (cmd.t === 'setRecovery') {
@@ -933,7 +954,8 @@ export class Game {
           if (mcvType) {
             const cell = cmd.cell >= 0 && cmd.cell < this.map.w * this.map.h ? cmd.cell : this.defaultSpawnCell(cmd.slot);
             const spot = nearestCell(this.map, cell, 10,
-              i => passable(this.pack, this.map, i, this.moveClass(this.pack.units[mcvType])) && !this.unitInCell(i));
+              i => passable(this.pack, this.map, i, this.moveClass(this.pack.units[mcvType])) && !this.unitInCell(i)
+                && !this.map.deck?.[i] && !this.map.corridor?.[i]);
             const e = this.spawnUnit(mcvType, cmd.slot, spot >= 0 ? spot : cell);
             e.bound = 2;
             e.recoveryProtected = true;
@@ -987,7 +1009,9 @@ export class Game {
     }
     const player = this.players[slot];
     if (!player || player.defeated || !player.connected) return;
-    const own = (ids: number[]) => ids.map(id => this.entities.get(id)).filter((e): e is Entity => !!e && e.owner === slot && e.kind === 'unit' && e.hp > 0 && !e.carriedBy);
+    // F3D rule 7: a support-lost entity is fenced — no command touches it until it is placed.
+    const fenced = this.supportLoss.length ? new Set(this.supportLoss.map(s => s.entity)) : undefined;
+    const own = (ids: number[]) => ids.map(id => this.entities.get(id)).filter((e): e is Entity => !!e && e.owner === slot && e.kind === 'unit' && e.hp > 0 && !e.carriedBy && !fenced?.has(e.id));
     switch (cmd.t) {
       case 'move': case 'attackMove': {
         const units = own(cmd.ids);
@@ -1229,6 +1253,8 @@ export class Game {
     // are world-authority decisions journaled as operations, not engine victory.
     if (!this.persistent && this.tick % 15 === 0) this.checkVictory();
     if (this.effects.length > 400) this.effects = this.effects.slice(-300);
+    // The audit feed is drained by the persistent runner; local matches just keep the tail.
+    if (this.bridgeEvents.length > 400) this.bridgeEvents.splice(0, this.bridgeEvents.length - 300);
   }
 
   // ---------------------------------------------------------------- helpers
@@ -1838,6 +1864,7 @@ export class Game {
       if (this.map.height && this.map.height[i] !== level) return false;
       // F3D: bridge decks, approaches and repair huts stay open infrastructure.
       if (this.map.corridor?.[i] || this.map.deck?.[i]) return false;
+      if (this.refuges.length && this.refuges.some(r => r.berth === i)) return false;
       // Shipyards float; everything else needs dry, buildable ground.
       if (def.onWater ? !isWater(this.pack, this.map, i) : !buildableTerrain(this.pack, this.map, i)) return false;
       if (def.floor && this.map.concrete[i]) return false;
@@ -2158,6 +2185,12 @@ export class Game {
       u.path = this.pathFor(u, goal);
       return;
     }
+    // F3D reserved refuge: a protected unit (or protected cargo) may only drive
+    // onto a bridge once its entry-bank berths are reserved.
+    if (this.bridges.length && this.map.deck![next] && !this.map.deck![this.cellOf(u)] && !this.admitOntoBridge(u, next)) {
+      u.path = []; u.order = 'idle';
+      return;
+    }
     const tx = cellCenter(next % this.map.w), ty = cellCenter(Math.floor(next / this.map.w));
     const dx = tx - u.x, dy = ty - u.y;
     const want = facingTo(dx, dy);
@@ -2400,7 +2433,13 @@ export class Game {
   private enterAct(u: Entity, def: UnitDef, t: Entity) {
     if (t.kind === 'unit') {
       // Climb aboard: the passenger rides hidden until unloaded.
-      if (this.canBoard(u, t)) {
+      // F3D rule 4: protected cargo boarding an unprotected carrier on a deck
+      // needs its own berth first, or the boarding is refused.
+      const needsBerth = this.bridges.length && this.map.deck![this.cellOf(t)] && this.environmentProtected(u) && !this.environmentProtected(t);
+      if (this.canBoard(u, t) && needsBerth && !this.ensureRefuge(u, t)) {
+        this.denyBridge(u, 'NO_REFUGE');
+        this.bridgeEvents.push({ tick: this.tick, kind: 'refugeDenied', bridge: this.bridgeAtCell(this.cellOf(t))!.state.id, entity: u.id, owner: u.owner, reason: 'board' });
+      } else if (this.canBoard(u, t)) {
         t.passengers.push(u.id); u.carriedBy = t.id; u.path = []; u.x = t.x; u.y = t.y;
         const fx = this.effect('board', t.x, t.y, 0, 0, 10); fx.owner = u.owner;
       }
@@ -2704,10 +2743,10 @@ export class Game {
     // THU-2242: nearestCell returns -1 (not nullish), so the wider search must
     // be gated on the result, not `??` — otherwise the 40-cell fallback never runs.
     let spot = nearestCell(this.map, cell, 8,
-        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i));
+        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i) && !this.map.deck?.[i]);
     if (spot < 0) {
       spot = nearestCell(this.map, cell, 40,
-        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i));
+        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i) && !this.map.deck?.[i]);
     }
     if (spot < 0) return null;
     const target = spot;
@@ -2992,27 +3031,215 @@ export class Game {
     state.revision++;
     const mid = layout.spans[span].cells[layout.spans[span].cells.length >> 1];
     this.effect('bridgeCollapse', cellCenter(mid % this.map.w), cellCenter(Math.floor(mid / this.map.w)), state.id, span, 30);
+    this.bridgeEvents.push({ tick: this.tick, kind: 'collapse', bridge: state.id, span, by });
     const riders = [...this.entities.values()]
       .filter(e => e.kind === 'unit' && e.hp > 0 && !e.carriedBy && cells.has(this.cellOf(e))
         && this.unitDef(e).kind !== 'aircraft' && this.unitDef(e).kind !== 'naval')
       .sort((a, b) => a.id - b.id);
     for (const e of riders) {
-      // Ordinary damage path first: every protection rule applies.
-      this.damage(e, e.hp, by >= 0 ? by : -1);
-      if (e.hp > 0) this.refuge(e, layout);
+      if (e.hp <= 0) continue;
+      if (this.environmentProtected(e)) {
+        // A protected root keeps its whole subtree with it.
+        this.relocateToRefuge(e, state.id);
+        continue;
+      }
+      // Protected cargo of a vulnerable carrier is detached to its own berth first.
+      for (const pid of [...e.passengers].sort((a, b) => a - b)) {
+        const p = this.entities.get(pid);
+        if (p && p.hp > 0 && this.environmentProtected(p)) this.relocateToRefuge(p, state.id, e);
+      }
+      // Environmental support loss: the ordinary damage path, no attacker.
+      this.damage(e, e.hp, -1);
+      if (e.hp > 0) this.relocateToRefuge(e, state.id); // protection the predicate did not foresee
     }
   }
 
-  /** A protected occupant survives a collapse: move it to the nearest bank, never onto the deck. */
-  private refuge(e: Entity, layout: NonNullable<MapData['bridges']>[number]) {
+  /**
+   * Would ordinary environmental damage (no attacker) leave this entity alive?
+   * Mirrors the protection checks in damage() for by = -1; a test asserts the
+   * two agree for every protection kind.
+   */
+  environmentProtected(e: Entity): boolean {
+    if (e.invulnUntil > this.tick) return true;
+    if (!this.persistent) return false;
+    return this.players[e.owner]?.newcomerProtected === true || e.recoveryProtected || this.transportCargoProtected(e);
+  }
+
+  /** The roots that need berths before `u` may drive onto a bridge. */
+  private protectedRoots(u: Entity): Entity[] {
+    if (this.environmentProtected(u)) return [u];
+    return u.passengers.map(id => this.entities.get(id)).filter((p): p is Entity => !!p && p.hp > 0 && this.environmentProtected(p))
+      .sort((a, b) => a.id - b.id);
+  }
+
+  private admitOntoBridge(u: Entity, next: number): boolean {
+    const hit = this.bridgeAtCell(next);
+    if (!hit) return true;
+    const roots = this.protectedRoots(u);
+    if (!roots.length) return true;
+    const end = this.nearestHut(u, hit.layout.ends);
+    const made: Refuge[] = [];
+    for (const r of roots) {
+      if (this.refuges.some(x => x.entity === r.id && x.bridge === hit.state.id)) continue;
+      const berth = this.findBerth(r, end, hit.state.id, made);
+      if (berth < 0) {
+        // Atomic: release anything reserved in this attempt, then refuse with a reason.
+        for (const m of made) this.refuges.splice(this.refuges.indexOf(m), 1);
+        this.denyBridge(u, 'NO_REFUGE');
+        this.bridgeEvents.push({ tick: this.tick, kind: 'refugeDenied', bridge: hit.state.id, entity: r.id, owner: u.owner });
+        return false;
+      }
+      const ref: Refuge = { tx: ++this.refugeSeq, entity: r.id, bridge: hit.state.id, end, berth, tick: this.tick };
+      this.refuges.push(ref); made.push(ref);
+      this.bridgeEvents.push({ tick: this.tick, kind: 'refugeReserved', bridge: hit.state.id, entity: r.id, owner: r.owner, cell: berth, tx: ref.tx });
+    }
+    return true;
+  }
+
+  /**
+   * Entry-bank berth: traversable, unoccupied, unreserved stable ground within
+   * eight cells of the entry endpoint, reachable from it without crossing a
+   * deck. Ordered by bank-route cost, then squared distance, then cell index.
+   */
+  private findBerth(e: Entity, end: number, bridge: number, pending: Refuge[] = []): number {
+    const w = this.map.w, h = this.map.h;
     const cls = this.moveClass(this.unitDef(e));
-    const end = this.nearestHut(e, layout.ends);
-    const cell = nearestCell(this.map, end, BRIDGE_V1.refugeRadius,
-      i => !this.map.deck![i] && passable(this.pack, this.map, i, cls) && !this.unitInCell(i, e.id));
-    if (cell < 0) return; // No berth: it stays put, still protected (recorded by the effect below).
+    const ex = end % w, ey = Math.floor(end / w);
+    const R = BRIDGE_V1.refugeRadius;
+    const reserved = new Set([...this.refuges, ...pending].map(r => r.berth));
+    const ok = (i: number) => !this.map.deck![i] && !this.map.corridor![i] && !this.map.occupied[i]
+      && passable(this.pack, this.map, i, cls) && !reserved.has(i) && !this.unitInCell(i, e.id)
+      && !this.compoundRefuses(i, e.owner);
+    const cost = new Map<number, number>([[end, 0]]);
+    const queue = [end];
+    let best = -1, bestKey: [number, number, number] | null = null;
+    for (let q = 0; q < queue.length; q++) {
+      const c = queue[q], cx = c % w, cy = Math.floor(c / w);
+      if (c !== end && ok(c)) {
+        const key: [number, number, number] = [cost.get(c)!, (cx - ex) ** 2 + (cy - ey) ** 2, c];
+        if (!bestKey || key[0] < bestKey[0] || key[0] === bestKey[0] && (key[1] < bestKey[1] || key[1] === bestKey[1] && key[2] < bestKey[2])) { best = c; bestKey = key; }
+      }
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h || Math.abs(nx - ex) > R || Math.abs(ny - ey) > R) continue;
+        const n = ny * w + nx;
+        if (cost.has(n) || this.map.deck![n] || !terrainPassable(this.pack, this.map, n, cls) || !climbable(this.map, c, n, cls)) continue;
+        cost.set(n, cost.get(c)! + 1); queue.push(n);
+      }
+    }
+    void bridge;
+    return best;
+  }
+
+  /** An active shield the owner may not enter covers this cell. */
+  private compoundRefuses(cell: number, owner: number): boolean {
+    const x = cellCenter(cell % this.map.w), y = cellCenter(Math.floor(cell / this.map.w));
+    for (const c of this.shieldCompounds()) {
+      if (this.pointInCompound(x, y, c) && this.compoundProtecting(x, y, owner) !== c) return true;
+    }
+    return false;
+  }
+
+  /** Move a protected root to its reserved berth, or fence it as support-lost. */
+  private relocateToRefuge(e: Entity, bridge: number, carrier?: Entity) {
+    const ref = this.refuges.find(r => r.entity === e.id && r.bridge === bridge);
+    const cls = this.moveClass(this.unitDef(e));
+    const valid = ref && !this.map.deck![ref.berth] && !this.map.occupied[ref.berth]
+      && passable(this.pack, this.map, ref.berth, cls) && !this.unitInCell(ref.berth, e.id);
+    if (!ref || !valid) {
+      // Invariant violated: keep the exact entity, fence it, retry each tick.
+      if (carrier) { carrier.passengers = carrier.passengers.filter(id => id !== e.id); e.carriedBy = 0; e.x = carrier.x; e.y = carrier.y; }
+      if (ref) this.refuges.splice(this.refuges.indexOf(ref), 1);
+      if (!this.supportLoss.some(s => s.entity === e.id)) this.supportLoss.push({ entity: e.id, bridge, tick: this.tick, tx: ref?.tx ?? 0 });
+      e.path = []; e.order = 'idle'; e.target = 0; e.heldUntil = Number.MAX_SAFE_INTEGER;
+      this.bridgeEvents.push({ tick: this.tick, kind: 'supportLoss', bridge, entity: e.id, owner: e.owner, tx: ref?.tx ?? 0 });
+      return;
+    }
+    if (carrier) { carrier.passengers = carrier.passengers.filter(id => id !== e.id); e.carriedBy = 0; }
+    this.placeAt(e, ref.berth);
+    this.refuges.splice(this.refuges.indexOf(ref), 1);
+    this.bridgeEvents.push({ tick: this.tick, kind: 'refuge', bridge, entity: e.id, owner: e.owner, cell: ref.berth, tx: ref.tx });
+    this.effect('refuge', e.x, e.y, 0, 0, 15);
+  }
+
+  private placeAt(e: Entity, cell: number) {
     e.x = e.px = cellCenter(cell % this.map.w); e.y = e.py = cellCenter(Math.floor(cell / this.map.w));
     e.path = []; e.order = 'idle'; e.target = 0;
-    this.effect('refuge', e.x, e.y, 0, 0, 15);
+    // Riders move with their carrier: same IDs, same state.
+    for (const id of e.passengers) { const p = this.entities.get(id); if (p) { p.x = p.px = e.x; p.y = p.py = e.y; } }
+  }
+
+  /**
+   * Reserve the berth a deck occupant would need once protected; true when it
+   * is not on a deck, already holds one, or one was reserved now. `carrier`:
+   * reserve for `e` as protected cargo of that (unprotected) carrier.
+   */
+  private ensureRefuge(e: Entity, carrier?: Entity): boolean {
+    if (!this.bridges.length) return true;
+    const anchor = carrier ?? e;
+    const hit = this.bridgeAtCell(this.cellOf(anchor));
+    if (!hit || !this.map.spanUp![this.map.deck![this.cellOf(anchor)] - 1]) return true;
+    if (this.refuges.some(r => r.entity === e.id && r.bridge === hit.state.id)) return true;
+    const end = this.nearestHut(anchor, hit.layout.ends);
+    const berth = this.findBerth(e, end, hit.state.id);
+    if (berth < 0) return false;
+    const ref: Refuge = { tx: ++this.refugeSeq, entity: e.id, bridge: hit.state.id, end, berth, tick: this.tick };
+    this.refuges.push(ref);
+    this.bridgeEvents.push({ tick: this.tick, kind: 'refugeReserved', bridge: hit.state.id, entity: e.id, owner: e.owner, cell: berth, tx: ref.tx });
+    return true;
+  }
+
+  /**
+   * F3D rule 4 for a new temporary protection (Iron Curtain, Planetary Shield):
+   * an entity on a deck receives it only if its berth is reserved first. A
+   * refusal leaves that entity exactly as it was — no partial grant.
+   */
+  private grantOnDeck(e: Entity, by: number): boolean {
+    if (!this.bridges.length || e.kind !== 'unit' || !this.map.deck![this.cellOf(e)] || this.environmentProtected(e)) return true;
+    if (this.ensureRefuge(e)) return true;
+    const fx = this.effect('denied', e.x, e.y, 0, 0, 10); fx.item = 'bridge:NO_REFUGE'; fx.owner = by;
+    this.bridgeEvents.push({ tick: this.tick, kind: 'refugeDenied', bridge: this.bridgeAtCell(this.cellOf(e))!.state.id, entity: e.id, owner: e.owner, reason: 'grant' });
+    return false;
+  }
+
+  /** Reservation upkeep and support-loss recovery, every tick on bridge maps. */
+  private refugeTick() {
+    // Release reservations no longer needed: gone, off the bridge, or unprotected.
+    for (let i = this.refuges.length - 1; i >= 0; i--) {
+      const r = this.refuges[i];
+      const e = this.entities.get(r.entity);
+      const onDeck = e && e.hp > 0 && (() => { const c = e.carriedBy ? this.entities.get(e.carriedBy) : e; return !!c && !!this.map.deck![this.cellOf(c)]; })();
+      const deckBelongs = e && onDeck && this.bridgeAtCell(this.cellOf(e.carriedBy ? this.entities.get(e.carriedBy)! : e))?.state.id === r.bridge;
+      // Before it reaches the deck the reservation stands while the unit is still heading there.
+      const approaching = e && e.hp > 0 && !onDeck && this.tick - r.tick < 30;
+      if (!e || e.hp <= 0 || !this.environmentProtected(e) || !(deckBelongs || approaching)) {
+        this.refuges.splice(i, 1);
+        this.bridgeEvents.push({ tick: this.tick, kind: 'refugeReleased', bridge: r.bridge, entity: r.entity, tx: r.tx });
+      }
+    }
+    // Support-loss recovery: place the fenced entity as soon as a valid berth exists.
+    for (let i = this.supportLoss.length - 1; i >= 0; i--) {
+      const s = this.supportLoss[i];
+      const e = this.entities.get(s.entity);
+      if (!e || e.hp <= 0) { this.supportLoss.splice(i, 1); continue; }
+      const layout = this.map.bridges![s.bridge];
+      const here = this.cellOf(e);
+      let cell = -1;
+      if (this.map.deck![here] && this.map.spanUp![this.map.deck![here] - 1]) cell = here; // deck rebuilt beneath it
+      else cell = this.findBerth(e, this.nearestHut(e, layout.ends), s.bridge);
+      if (cell < 0) {
+        // Rule 7: unresolved support loss is handed to the world authority once.
+        if (!s.escalated && this.tick - s.tick >= BRIDGE_V1.supportLossEscalateTicks) {
+          s.escalated = true;
+          this.bridgeEvents.push({ tick: this.tick, kind: 'recoveryEscalated', bridge: s.bridge, entity: e.id, owner: e.owner, tx: s.tx });
+        }
+        continue;
+      }
+      this.placeAt(e, cell);
+      e.heldUntil = 0;
+      this.supportLoss.splice(i, 1);
+      this.bridgeEvents.push({ tick: this.tick, kind: 'supportLossResolved', bridge: s.bridge, entity: e.id, owner: e.owner, cell, tx: s.tx });
+    }
   }
 
   private abortBridgeJob(state: BridgeState, layout: NonNullable<MapData['bridges']>[number], reason: string) {
@@ -3020,6 +3247,7 @@ export class Game {
     const hut = layout.huts[0] ?? layout.ends[0];
     const fx = this.effect('bridgeRepairAborted', cellCenter(hut % this.map.w), cellCenter(Math.floor(hut / this.map.w)), state.id, 0, 30);
     fx.item = reason; fx.owner = state.job.owner;
+    this.bridgeEvents.push({ tick: this.tick, kind: 'jobAbort', bridge: state.id, owner: state.job.owner, job: state.job.id, reason });
     state.job = null;
   }
 
@@ -3052,6 +3280,7 @@ export class Game {
     this.entities.delete(u.id);
     state.jobSeq++;
     state.job = { id: state.jobSeq, owner: u.owner, targets: quote.targets, cost: quote.cost, startTick: this.tick, endTick: this.tick + quote.ticks, blockedSince: -1 };
+    this.bridgeEvents.push({ tick: this.tick, kind: 'jobStart', bridge: state.id, owner: u.owner, entity: u.id, cost: quote.cost, job: state.jobSeq });
     const fx = this.effect('bridgeRepairStart', u.x, u.y, state.id, quote.ticks, 30); fx.owner = u.owner;
   }
 
@@ -3062,6 +3291,7 @@ export class Game {
 
   /** Complete due repair jobs; a rebuilt span opens only when its volume is clear. */
   private bridgeTick() {
+    this.refugeTick();
     for (const state of this.bridges) {
       const job = state.job;
       if (!job || this.tick < job.endTick) continue;
@@ -3069,6 +3299,7 @@ export class Game {
       const closed = new Set<number>();
       for (const k of job.targets) if (state.spans[k] <= 0) for (const c of layout.spans[k].cells) closed.add(c);
       const blocked = closed.size > 0 && [...this.entities.values()].some(e => e.kind === 'unit' && e.hp > 0 && !e.carriedBy
+        && !this.supportLoss.some(s => s.entity === e.id)
         && closed.has(this.cellOf(e)) && this.unitDef(e).kind !== 'aircraft' && this.unitDef(e).kind !== 'naval');
       if (blocked) {
         if (job.blockedSince < 0) job.blockedSince = this.tick;
@@ -3077,6 +3308,7 @@ export class Game {
       }
       for (const k of job.targets) { state.spans[k] = BRIDGE_V1.spanHp; this.map.spanUp![layout.spans[k].index] = 1; }
       state.revision++;
+      this.bridgeEvents.push({ tick: this.tick, kind: 'jobDone', bridge: state.id, owner: job.owner, job: job.id });
       state.job = null;
       const hut = layout.huts[0] ?? layout.ends[0];
       const fx = this.effect('bridgeRepaired', cellCenter(hut % this.map.w), cellCenter(Math.floor(hut / this.map.w)), state.id, 0, 30);
@@ -3980,6 +4212,7 @@ export class Game {
     for (const e of this.entities.values()) {
       if (e.hp <= 0 || e.carriedBy || this.distTo(s.x, s.y, e) >= s.radius) continue;
       if (e.kind === 'unit' && this.unitDef(e).kind === 'infantry') { this.damage(e, e.hp, s.owner); continue; }
+      if (!this.grantOnDeck(e, s.owner)) continue;
       e.invulnUntil = this.tick + (s.duration ?? 450);
     }
   }
@@ -3990,6 +4223,7 @@ export class Game {
     for (const e of this.entities.values()) {
       if (e.hp <= 0 || e.carriedBy || this.distTo(s.x, s.y, e) >= s.radius) continue;
       if (!this.players[e.owner] || this.isEnemy(s.owner, e.owner)) continue;
+      if (!this.grantOnDeck(e, s.owner)) continue;
       e.invulnUntil = this.tick + (s.duration ?? 300);
     }
   }
@@ -4083,6 +4317,8 @@ export class Game {
       for (const hp of b.spans) h.add(hp);
       if (b.job) h.add(b.job.id).add(b.job.owner).add(b.job.endTick).add(b.job.blockedSince);
     }
+    for (const r of this.refuges) h.add(r.tx).add(r.entity).add(r.berth);
+    for (const sl of this.supportLoss) h.add(sl.entity).add(sl.tick).add(sl.escalated ? 1 : 0);
     return h.value;
   }
 }

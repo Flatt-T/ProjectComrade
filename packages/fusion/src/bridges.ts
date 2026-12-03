@@ -19,6 +19,8 @@ export const BRIDGE_V1 = {
   blockedTimeoutTicks: 300,
   /** Refuge search radius for a protected occupant when its span collapses. */
   refugeRadius: 8,
+  /** Support loss unresolved this long is escalated to the world authority (60 s at 15 Hz). */
+  supportLossEscalateTicks: 900,
 } as const;
 
 export interface BridgeJob {
@@ -67,4 +69,36 @@ export function bridgeQuote(state: BridgeState): { targets: number[]; cost: numb
     cost: destroyed * BRIDGE_V1.rebuildCost + Math.ceil(missing / BRIDGE_V1.repairDivisor),
     ticks: destroyed ? BRIDGE_V1.rebuildTicks : BRIDGE_V1.repairTicks,
   };
+}
+
+/** A durable entry-bank berth held for a protected bridge occupant (reserved refuge). */
+export interface Refuge {
+  /** Transaction id, unique per game. */
+  tx: number;
+  /** The protected root (a unit, or protected cargo of a vulnerable carrier). */
+  entity: number;
+  bridge: number;
+  /** Entry endpoint cell the berth was chosen from. */
+  end: number;
+  berth: number;
+  tick: number;
+}
+
+/** A protected entity whose berth was unavailable at collapse: fenced, retried each tick. */
+export interface SupportLoss { entity: number; bridge: number; tick: number; tx: number; escalated?: boolean }
+
+export interface BridgeEvent {
+  tick: number;
+  kind: 'collapse' | 'jobStart' | 'jobAbort' | 'jobDone' | 'refugeReserved' | 'refugeReleased' | 'refugeDenied'
+    | 'refuge' | 'supportLoss' | 'supportLossResolved' | 'recoveryEscalated' | 'refugeMissing';
+  bridge: number;
+  span?: number;
+  entity?: number;
+  owner?: number;
+  by?: number;
+  cell?: number;
+  cost?: number;
+  job?: number;
+  tx?: number;
+  reason?: string;
 }

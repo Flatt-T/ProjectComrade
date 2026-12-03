@@ -150,6 +150,8 @@ export function commandToMmo(regionId: string, cmd: Command): MmoAction | null {
       return { t: 'harvest', entityIds: ids(cmd.ids), x: cmd.x, y: cmd.y, lock: cmd.lock };
     case 'enter':
       return { t: 'enter', entityIds: ids(cmd.ids), targetId: one(cmd.target) };
+    case 'repairBridge':
+      return { t: 'repairBridge', entityIds: ids(cmd.ids), bridge: cmd.bridge };
     case 'build': case 'cancel':
       return { t: cmd.t, item: cmd.item };
     case 'place':
