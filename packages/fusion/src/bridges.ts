@@ -19,6 +19,8 @@ export const BRIDGE_V1 = {
   blockedTimeoutTicks: 300,
   /** Refuge search radius for a protected occupant when its span collapses. */
   refugeRadius: 8,
+  /** Support loss unresolved this long is escalated to the world authority (60 s at 15 Hz). */
+  supportLossEscalateTicks: 900,
 } as const;
 
 export interface BridgeJob {
@@ -83,12 +85,12 @@ export interface Refuge {
 }
 
 /** A protected entity whose berth was unavailable at collapse: fenced, retried each tick. */
-export interface SupportLoss { entity: number; bridge: number; tick: number; tx: number }
+export interface SupportLoss { entity: number; bridge: number; tick: number; tx: number; escalated?: boolean }
 
 export interface BridgeEvent {
   tick: number;
   kind: 'collapse' | 'jobStart' | 'jobAbort' | 'jobDone' | 'refugeReserved' | 'refugeReleased' | 'refugeDenied'
-    | 'refuge' | 'supportLoss' | 'supportLossResolved';
+    | 'refuge' | 'supportLoss' | 'supportLossResolved' | 'recoveryEscalated' | 'refugeMissing';
   bridge: number;
   span?: number;
   entity?: number;

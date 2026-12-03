@@ -12,7 +12,9 @@ import { journalTail, submitCommand } from '../../apps/service/src/mmo/commands.
 import { RegionRunner } from '../../apps/service/src/mmo/runner.js';
 import { createWorldHandler } from '../../apps/service/src/mmo/world.js';
 import { seedFixtureWorld, type FixtureWorld } from '../../apps/service/src/mmo/fixture.js';
-import { BRIDGE_V1, PACKS, WORLDGEN_DEFAULT, bridgeQuote, generateWorldMap, worldgenSpecFor, type WorldgenSpec } from '../../packages/fusion/src/index.js';
+import { BRIDGE_V1, PACKS, WORLDGEN_DEFAULT, bridgeQuote, generateWorldMap, passable, worldgenSpecFor, type Game, type WorldgenSpec } from '../../packages/fusion/src/index.js';
+
+const passableCell = (g: Game, c: number) => passable(g.pack, g.map, c, 'vehicle');
 import { PERSISTENT_RULES_V1, mmoEntityId, type MmoAction, type MmoCommandMessage } from '../../packages/contracts/src/index.js';
 
 const DB_URL = process.env.MMO_TEST_DATABASE_URL;
@@ -135,6 +137,53 @@ describeDb('mmo bridges (F3D, real PostgreSQL + runner restart)', () => {
       expect(logs.some(l => l.e === 'bridge-event' && l.d?.kind === 'jobStart')).toBe(false);
     } finally {
       await c.stop();
+    }
+  }, 120_000);
+
+  it('records support loss durably: RECOVERY_REQUIRED, then ESCALATED, then RESOLVED at the placed cell', async () => {
+    const r = runnerFor();
+    await r.start();
+    try {
+      const g = r.currentGame!;
+      const slot = r.slotForPlayer(fx.players[1].playerId)!;
+      // Use the second bridge if there is one, so the first test's state cannot interfere.
+      const which = g.map.bridges!.length > 1 ? 1 : 0;
+      const layout = g.map.bridges![which];
+      const span = layout.spans.find(sp => g.map.spanUp![sp.index])!;
+      const spanK = layout.spans.indexOf(span);
+      const tankType = Object.values(g.pack.units).find(d => d.kind === 'vehicle' && !!d.weapon && !d.harvester && !d.engineer && !d.deploysTo)!.id;
+      const t = g.spawnUnit(tankType, slot, span.cells[0]);
+      t.recoveryProtected = true;
+      // No berth anywhere near either end: the collapse must fence it, not lose it.
+      const infType = Object.values(g.pack.units).find(d => d.kind === 'infantry' && !d.engineer)!.id;
+      const parked: number[] = [];
+      for (const end of layout.ends) {
+        const ex = end % g.map.w, ey = Math.floor(end / g.map.w);
+        for (let y = ey - BRIDGE_V1.refugeRadius; y <= ey + BRIDGE_V1.refugeRadius; y++) for (let x = ex - BRIDGE_V1.refugeRadius; x <= ex + BRIDGE_V1.refugeRadius; x++) {
+          const c = g.cellIndex(x, y);
+          if (g.map.deck![c] || g.map.corridor![c] || g.unitInCell(c)) continue;
+          if (!passableCell(g, c)) continue;
+          const u = g.spawnUnit(infType, slot, c); u.heldUntil = 1e12; parked.push(u.id);
+        }
+      }
+      g.damageSpan(g.bridges[which], spanK, BRIDGE_V1.spanHp, -1);
+      expect(g.supportLoss.map(sl => sl.entity)).toEqual([t.id]);
+      const entityId = t.durableId || mmoEntityId(fx.regionId, t.id);
+      const row = () => mmoOne<{ state: string; player_id: string | null; resolved_cell: number | null }>(
+        'select state, player_id, resolved_cell from bridge_support_loss where region_id = $1 and entity_id = $2', [fx.regionId, entityId]);
+      await waitFor(async () => (await row())?.state === 'RECOVERY_REQUIRED');
+      expect((await row())!.player_id).toBe(fx.players[1].playerId);
+      await waitFor(async () => (await row())?.state === 'ESCALATED', 30_000);
+      expect(logs.some(l => l.e === 'bridge-support-loss-escalated')).toBe(true);
+      for (const id of parked) g.entities.delete(id);
+      await waitFor(async () => (await row())?.state === 'RESOLVED');
+      const placed = (await row())!.resolved_cell!;
+      expect(g.map.deck![placed]).toBe(0);
+      expect(g.cellOf(t)).toBe(placed);
+      expect(g.entities.get(t.id)).toBe(t);
+      expect(t.recoveryProtected).toBe(true);
+    } finally {
+      await r.stop();
     }
   }, 120_000);
 });

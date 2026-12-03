@@ -890,7 +890,24 @@ export class Game {
       return;
     }
     if (cmd.t === 'setNewcomerProtection') {
-      if (this.persistent) { const p = this.players[cmd.slot]; if (p) p.newcomerProtected = cmd.on; }
+      if (this.persistent) {
+        const p = this.players[cmd.slot];
+        if (p) {
+          // F3D rule 4: the grant is a world-authority decision and cannot be vetoed
+          // here, so reserve berths for this player's deck occupants as it lands.
+          // Any that cannot be reserved are recorded; a collapse then takes the
+          // fenced support-loss path for them rather than losing them.
+          if (cmd.on && !p.newcomerProtected && this.bridges.length) {
+            p.newcomerProtected = true;
+            for (const e of [...this.entities.values()].sort((a, b) => a.id - b.id)) {
+              if (e.owner === p.slot && e.kind === 'unit' && e.hp > 0 && !e.carriedBy && !this.ensureRefuge(e)) {
+                this.bridgeEvents.push({ tick: this.tick, kind: 'refugeMissing', bridge: this.bridgeAtCell(this.cellOf(e))!.state.id, entity: e.id, owner: e.owner, reason: 'newcomer' });
+              }
+            }
+          }
+          p.newcomerProtected = cmd.on;
+        }
+      }
       return;
     }
     if (cmd.t === 'setRecovery') {
@@ -937,7 +954,8 @@ export class Game {
           if (mcvType) {
             const cell = cmd.cell >= 0 && cmd.cell < this.map.w * this.map.h ? cmd.cell : this.defaultSpawnCell(cmd.slot);
             const spot = nearestCell(this.map, cell, 10,
-              i => passable(this.pack, this.map, i, this.moveClass(this.pack.units[mcvType])) && !this.unitInCell(i));
+              i => passable(this.pack, this.map, i, this.moveClass(this.pack.units[mcvType])) && !this.unitInCell(i)
+                && !this.map.deck?.[i] && !this.map.corridor?.[i]);
             const e = this.spawnUnit(mcvType, cmd.slot, spot >= 0 ? spot : cell);
             e.bound = 2;
             e.recoveryProtected = true;
@@ -991,7 +1009,9 @@ export class Game {
     }
     const player = this.players[slot];
     if (!player || player.defeated || !player.connected) return;
-    const own = (ids: number[]) => ids.map(id => this.entities.get(id)).filter((e): e is Entity => !!e && e.owner === slot && e.kind === 'unit' && e.hp > 0 && !e.carriedBy);
+    // F3D rule 7: a support-lost entity is fenced — no command touches it until it is placed.
+    const fenced = this.supportLoss.length ? new Set(this.supportLoss.map(s => s.entity)) : undefined;
+    const own = (ids: number[]) => ids.map(id => this.entities.get(id)).filter((e): e is Entity => !!e && e.owner === slot && e.kind === 'unit' && e.hp > 0 && !e.carriedBy && !fenced?.has(e.id));
     switch (cmd.t) {
       case 'move': case 'attackMove': {
         const units = own(cmd.ids);
@@ -2413,7 +2433,13 @@ export class Game {
   private enterAct(u: Entity, def: UnitDef, t: Entity) {
     if (t.kind === 'unit') {
       // Climb aboard: the passenger rides hidden until unloaded.
-      if (this.canBoard(u, t)) {
+      // F3D rule 4: protected cargo boarding an unprotected carrier on a deck
+      // needs its own berth first, or the boarding is refused.
+      const needsBerth = this.bridges.length && this.map.deck![this.cellOf(t)] && this.environmentProtected(u) && !this.environmentProtected(t);
+      if (this.canBoard(u, t) && needsBerth && !this.ensureRefuge(u, t)) {
+        this.denyBridge(u, 'NO_REFUGE');
+        this.bridgeEvents.push({ tick: this.tick, kind: 'refugeDenied', bridge: this.bridgeAtCell(this.cellOf(t))!.state.id, entity: u.id, owner: u.owner, reason: 'board' });
+      } else if (this.canBoard(u, t)) {
         t.passengers.push(u.id); u.carriedBy = t.id; u.path = []; u.x = t.x; u.y = t.y;
         const fx = this.effect('board', t.x, t.y, 0, 0, 10); fx.owner = u.owner;
       }
@@ -2717,10 +2743,10 @@ export class Game {
     // THU-2242: nearestCell returns -1 (not nullish), so the wider search must
     // be gated on the result, not `??` — otherwise the 40-cell fallback never runs.
     let spot = nearestCell(this.map, cell, 8,
-        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i));
+        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i) && !this.map.deck?.[i]);
     if (spot < 0) {
       spot = nearestCell(this.map, cell, 40,
-        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i));
+        i => passable(this.pack, this.map, i, kind) && !this.unitInCell(i) && !this.map.deck?.[i]);
     }
     if (spot < 0) return null;
     const target = spot;
@@ -3143,6 +3169,39 @@ export class Game {
     for (const id of e.passengers) { const p = this.entities.get(id); if (p) { p.x = p.px = e.x; p.y = p.py = e.y; } }
   }
 
+  /**
+   * Reserve the berth a deck occupant would need once protected; true when it
+   * is not on a deck, already holds one, or one was reserved now. `carrier`:
+   * reserve for `e` as protected cargo of that (unprotected) carrier.
+   */
+  private ensureRefuge(e: Entity, carrier?: Entity): boolean {
+    if (!this.bridges.length) return true;
+    const anchor = carrier ?? e;
+    const hit = this.bridgeAtCell(this.cellOf(anchor));
+    if (!hit || !this.map.spanUp![this.map.deck![this.cellOf(anchor)] - 1]) return true;
+    if (this.refuges.some(r => r.entity === e.id && r.bridge === hit.state.id)) return true;
+    const end = this.nearestHut(anchor, hit.layout.ends);
+    const berth = this.findBerth(e, end, hit.state.id);
+    if (berth < 0) return false;
+    const ref: Refuge = { tx: ++this.refugeSeq, entity: e.id, bridge: hit.state.id, end, berth, tick: this.tick };
+    this.refuges.push(ref);
+    this.bridgeEvents.push({ tick: this.tick, kind: 'refugeReserved', bridge: hit.state.id, entity: e.id, owner: e.owner, cell: berth, tx: ref.tx });
+    return true;
+  }
+
+  /**
+   * F3D rule 4 for a new temporary protection (Iron Curtain, Planetary Shield):
+   * an entity on a deck receives it only if its berth is reserved first. A
+   * refusal leaves that entity exactly as it was — no partial grant.
+   */
+  private grantOnDeck(e: Entity, by: number): boolean {
+    if (!this.bridges.length || e.kind !== 'unit' || !this.map.deck![this.cellOf(e)] || this.environmentProtected(e)) return true;
+    if (this.ensureRefuge(e)) return true;
+    const fx = this.effect('denied', e.x, e.y, 0, 0, 10); fx.item = 'bridge:NO_REFUGE'; fx.owner = by;
+    this.bridgeEvents.push({ tick: this.tick, kind: 'refugeDenied', bridge: this.bridgeAtCell(this.cellOf(e))!.state.id, entity: e.id, owner: e.owner, reason: 'grant' });
+    return false;
+  }
+
   /** Reservation upkeep and support-loss recovery, every tick on bridge maps. */
   private refugeTick() {
     // Release reservations no longer needed: gone, off the bridge, or unprotected.
@@ -3168,7 +3227,14 @@ export class Game {
       let cell = -1;
       if (this.map.deck![here] && this.map.spanUp![this.map.deck![here] - 1]) cell = here; // deck rebuilt beneath it
       else cell = this.findBerth(e, this.nearestHut(e, layout.ends), s.bridge);
-      if (cell < 0) continue;
+      if (cell < 0) {
+        // Rule 7: unresolved support loss is handed to the world authority once.
+        if (!s.escalated && this.tick - s.tick >= BRIDGE_V1.supportLossEscalateTicks) {
+          s.escalated = true;
+          this.bridgeEvents.push({ tick: this.tick, kind: 'recoveryEscalated', bridge: s.bridge, entity: e.id, owner: e.owner, tx: s.tx });
+        }
+        continue;
+      }
       this.placeAt(e, cell);
       e.heldUntil = 0;
       this.supportLoss.splice(i, 1);
@@ -4146,6 +4212,7 @@ export class Game {
     for (const e of this.entities.values()) {
       if (e.hp <= 0 || e.carriedBy || this.distTo(s.x, s.y, e) >= s.radius) continue;
       if (e.kind === 'unit' && this.unitDef(e).kind === 'infantry') { this.damage(e, e.hp, s.owner); continue; }
+      if (!this.grantOnDeck(e, s.owner)) continue;
       e.invulnUntil = this.tick + (s.duration ?? 450);
     }
   }
@@ -4156,6 +4223,7 @@ export class Game {
     for (const e of this.entities.values()) {
       if (e.hp <= 0 || e.carriedBy || this.distTo(s.x, s.y, e) >= s.radius) continue;
       if (!this.players[e.owner] || this.isEnemy(s.owner, e.owner)) continue;
+      if (!this.grantOnDeck(e, s.owner)) continue;
       e.invulnUntil = this.tick + (s.duration ?? 300);
     }
   }
@@ -4250,7 +4318,7 @@ export class Game {
       if (b.job) h.add(b.job.id).add(b.job.owner).add(b.job.endTick).add(b.job.blockedSince);
     }
     for (const r of this.refuges) h.add(r.tx).add(r.entity).add(r.berth);
-    for (const sl of this.supportLoss) h.add(sl.entity).add(sl.tick);
+    for (const sl of this.supportLoss) h.add(sl.entity).add(sl.tick).add(sl.escalated ? 1 : 0);
     return h.value;
   }
 }

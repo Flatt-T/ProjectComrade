@@ -5,8 +5,8 @@
 // snapshots, and no change at all for maps without these features.
 import { describe, expect, it } from 'vitest';
 import {
-  BRIDGE_V1, CLASSIC_PACKS, FUSIONS, Game, LEPTONS, bridgeQuote, captureGame, climbable, findPath,
-  passable, restoreGame, spanCondition, registryPacks,
+  BRIDGE_V1, CLASSIC_PACKS, FUSIONS, Game, LEPTONS, WORLDGEN_DEFAULT, bridgeQuote, captureGame, climbable, findPath,
+  generateWorldMap, passable, restoreGame, spanCondition, registryPacks, worldgenSpecFor,
 } from '../../packages/fusion/src/index';
 
 const PACK = FUSIONS.find(f => f.id === 'leviathan')!;
@@ -456,4 +456,116 @@ describe('reserved refuge (fusion-bridge-v1 protection protocol)', () => {
     expect(copy.entities.get(t.id)!.recoveryProtected).toBe(true);
     expect(copy.cellOf(copy.entities.get(t.id)!)).toBe(g.cellOf(t));
   });
+});
+
+describe('refuge protocol: grants, boarding, fencing and escalation (rules 4 and 7)', () => {
+  const tankOf = (g: Game) => typeWhere(g, d => d.kind === 'vehicle' && !!d.weapon && !d.harvester && !d.engineer);
+  const infOf = (g: Game) => typeWhere(g, d => d.kind === 'infantry' && !d.engineer);
+  /** Park a unit on every candidate berth around both ends of a bridge. */
+  function blockBanks(g: Game, bridge: number) {
+    const parked: number[] = [];
+    for (const end of g.map.bridges![bridge].ends) {
+      const { x: ex, y: ey } = cellXY(g, end);
+      for (let y = ey - BRIDGE_V1.refugeRadius; y <= ey + BRIDGE_V1.refugeRadius; y++) for (let x = ex - BRIDGE_V1.refugeRadius; x <= ex + BRIDGE_V1.refugeRadius; x++) {
+        const c = g.cellIndex(x, y);
+        if (!g.map.deck![c] && !g.map.corridor![c] && passable(g.pack, g.map, c, 'vehicle') && !g.unitInCell(c)) {
+          const u = g.spawnUnit(infOf(g), 1, c); u.heldUntil = 1e9; parked.push(u.id);
+        }
+      }
+    }
+    return parked;
+  }
+  const curtain = (g: Game, x: number, y: number) => (g as unknown as { ironCurtain(s: object): void })
+    .ironCurtain({ tick: g.tick, x: x * LEPTONS + 128, y: y * LEPTONS + 128, owner: 0, damage: 0, radius: 300, kind: 'curtain', name: 'Iron Curtain', duration: 450 });
+
+  it('an Iron Curtain reaches a deck unit only once its berth is reserved; with no berth it is not granted at all', () => {
+    const g = fords();
+    const layout = g.map.bridges![1];
+    const a = g.spawnUnit(tankOf(g), 0, layout.spans[0].cells[0]);
+    const { x, y } = cellXY(g, layout.spans[0].cells[0]);
+    curtain(g, x, y);
+    expect(a.invulnUntil).toBeGreaterThan(g.tick);
+    expect(g.refuges.some(r => r.entity === a.id)).toBe(true);
+
+    const h = fords();
+    const l2 = h.map.bridges![1];
+    const b = h.spawnUnit(tankOf(h), 0, l2.spans[0].cells[0]);
+    blockBanks(h, 1);
+    const p = cellXY(h, l2.spans[0].cells[0]);
+    curtain(h, p.x, p.y);
+    expect(b.invulnUntil).toBe(0);
+    expect(h.refuges).toEqual([]);
+    expect(h.bridgeEvents.some(e => e.kind === 'refugeDenied' && e.entity === b.id && e.reason === 'grant')).toBe(true);
+  });
+
+  it('protected cargo cannot board an unprotected carrier on a deck without its own berth', () => {
+    const tank = Object.values(PACK.units).find(d => d.kind === 'vehicle' && !!d.weapon && !d.harvester && !d.engineer && !d.deploysTo)!;
+    const pack = { ...PACK, units: { ...PACK.units, [tank.id]: { ...tank, transport: 4 } } };
+    const make = () => new Game({ pack, mapId: 'twin-fords', seed: 5, worms: 0, players: [
+      { name: 'W', faction: PACK.factions[0].id, ai: false }, { name: 'E', faction: PACK.factions[1].id, ai: false }] });
+    for (const blocked of [false, true]) {
+      const g = make();
+      const deck = g.map.bridges![1].spans[0].cells[0];
+      const carrier = g.spawnUnit(tank.id, 0, deck);
+      const rider = g.spawnUnit(infOf(g), 0, g.map.bridges![1].spans[0].cells[1]);
+      rider.invulnUntil = 1e6;
+      if (blocked) blockBanks(g, 1);
+      g.enqueue(0, { t: 'enter', ids: [rider.id], target: carrier.id });
+      steps(g, 30);
+      expect(rider.carriedBy === carrier.id).toBe(!blocked);
+      expect(g.refuges.some(r => r.entity === rider.id)).toBe(!blocked);
+      if (blocked) expect(g.effects.some(e => e.item === 'bridge:NO_REFUGE')).toBe(true);
+    }
+  });
+
+  it('a support-lost unit ignores commands, escalates once after 60 s, and is placed once a berth frees', () => {
+    const g = fords();
+    const layout = g.map.bridges![1];
+    const t = g.spawnUnit(tankOf(g), 0, layout.spans[0].cells[0]);
+    t.invulnUntil = 1e7;
+    const parked = blockBanks(g, 1);
+    g.damageSpan(g.bridges[1], 0, BRIDGE_V1.spanHp, 1);
+    expect(g.supportLoss.map(s => s.entity)).toEqual([t.id]);
+    const where = g.cellOf(t);
+    g.enqueue(0, { t: 'move', ids: [t.id], x: 5, y: 30 });
+    steps(g, 5);
+    expect(t.path).toEqual([]);
+    expect(g.cellOf(t)).toBe(where);
+    steps(g, BRIDGE_V1.supportLossEscalateTicks + 2);
+    expect(g.supportLoss[0].escalated).toBe(true);
+    expect(g.bridgeEvents.filter(e => e.kind === 'recoveryEscalated' && e.entity === t.id)).toHaveLength(1);
+    // Free one berth: the protocol places it at the next tick, exactly once.
+    g.entities.delete(parked[0]);
+    steps(g, 2);
+    expect(g.supportLoss).toEqual([]);
+    expect(g.map.deck![g.cellOf(t)]).toBe(0);
+    expect(g.bridgeEvents.filter(e => e.kind === 'supportLossResolved' && e.entity === t.id)).toHaveLength(1);
+  });
+
+  it('a recovery MCV is never granted onto a bridge deck (td frontier region with bridges)', () => {
+    const td = CLASSIC_PACKS.find(p => p.id === 'td')!;
+    const tuning = {
+      structureHpMultiplier: 1, supplyCap: 0, upkeepPerPointPerMinute: 0, maxCompounds: 0, recoveryCreditCap: 0, recoveryBuildRoles: [],
+      salvage: { percentOfCost: 25, decaySeconds: 600, mismatchFloorRatio: 0, scoreWeights: { structure: 1, unit: 1, tech: 0 } },
+    };
+    let made: Game | undefined;
+    for (let seed = 1; seed < 300 && !made; seed++) {
+      const spec = { ...worldgenSpecFor(td, WORLDGEN_DEFAULT, seed), bridges: 3 };
+      if (!generateWorldMap(td, spec, seed).map.bridges?.length) continue;
+      made = new Game({ pack: td, mapId: 'worldgen', seed, persistent: true, mmo: tuning, worldgen: spec,
+        players: [{ name: 'A', faction: td.factions[0].id, ai: false }] });
+    }
+    const g = made!;
+    const deck = g.map.bridges![0].spans[0].cells[0];
+    // Recovery follows the loss of the base: nothing of theirs is left.
+    for (const e of [...g.entities.values()]) if (e.owner === 0) g.entities.delete(e.id);
+    g.enqueue(-1, { t: 'setRecovery', slot: 0, on: true });
+    g.enqueue(-1, { t: 'grantRecovery', slot: 0, cell: deck });
+    steps(g, 2);
+    const mcv = [...g.entities.values()].find(e => e.owner === 0 && e.recoveryProtected && e.kind === 'unit');
+    expect(mcv).toBeTruthy();
+    expect(g.map.deck![g.cellOf(mcv!)]).toBe(0);
+    expect(g.map.corridor![g.cellOf(mcv!)]).toBe(0);
+  });
+
 });
