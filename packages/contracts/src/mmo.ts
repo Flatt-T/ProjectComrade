@@ -151,6 +151,8 @@ export interface MmoRulesProfile {
     width: number; height: number; seaLevel: number;
     rivers: number; resourceClusters: number; resourceRadius: number;
     spawnSitesMin: number; maxAttempts: number;
+    /** F3D bridges per new frontier region (omitted: the service default). */
+    bridges?: number;
   };
   /** Hibernation look-ahead for inbound transfers, milliseconds. */
   hibernateInboundLookaheadMs: number;

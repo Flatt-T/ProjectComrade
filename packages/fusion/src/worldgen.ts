@@ -283,6 +283,7 @@ function nearbyResources(map: MapData, i: number, r: number): number {
 
 function viableSpawnCell(pack: RulePack, map: MapData, i: number, resRadius: number): boolean {
   return passable(pack, map, i, 'vehicle') && buildableTerrain(pack, map, i)
+    && !map.corridor?.[i] // bridge approaches and huts are never a settlement site
     && nearbyResources(map, i, resRadius + 8) > 0;
 }
 

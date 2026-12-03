@@ -11,7 +11,7 @@ import { createPlayer, createWorld, getSettlement, playerConnected, updateMember
 import { submitCommand, journalTail } from '../../apps/service/src/mmo/commands.js';
 import { RegionRunner } from '../../apps/service/src/mmo/runner.js';
 import { createWorldHandler } from '../../apps/service/src/mmo/world.js';
-import { ensureSpawnRegion } from '../../apps/service/src/mmo/spawn.js';
+import { FRONTIER_BRIDGES, ensureSpawnRegion } from '../../apps/service/src/mmo/spawn.js';
 import { WORLDGEN_VERSION, isWater, passable, buildableTerrain, worldPack } from '../../packages/fusion/src/index';
 import {
   MMO_RULESET_ID, MMO_RULESET_VERSION, PERSISTENT_RULES_V1,
@@ -108,6 +108,8 @@ describeDb('mmo frontier worldgen (real PostgreSQL + real Fusion sim)', () => {
     expect(seed.sim?.worldgen?.width).toBe(RULES.worldgen!.width);
     expect(seed.worldgen?.version).toBe(WORLDGEN_VERSION);
     expect(seed.worldgen?.rejected.length).toBeGreaterThanOrEqual(0);
+    // F3D: new frontier regions pin their bridge count in their own spec.
+    expect(seed.sim?.worldgen?.bridges).toBe(FRONTIER_BRIDGES);
   });
 
   it('boots the generated map on the runner and settles a newcomer onto viable land', async () => {
@@ -153,6 +155,9 @@ describeDb('mmo frontier worldgen (real PostgreSQL + real Fusion sim)', () => {
       expect(pack.terrains[game.map.terrain[cell]].vehicle).toBe(true);
       expect(isWater(pack, game.map, cell)).toBe(false);
       expect(buildableTerrain(pack, game.map, cell)).toBe(true);
+      // F3D: the generated region carries its bridges, and settling avoids their corridor.
+      expect(game.bridges.length).toBe(game.map.bridges?.length ?? 0);
+      expect(game.map.corridor?.[cell] ?? 0).toBe(0);
       // Bound starter army joined the sim.
       await waitFor(() => {
         const g = ctx.runner.currentGame!;

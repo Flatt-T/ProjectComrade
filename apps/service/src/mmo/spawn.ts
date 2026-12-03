@@ -5,6 +5,9 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { WORLDGEN_VERSION, buildableTerrain, generateMap, generateWorldMap, packById, passable, worldgenSpecFor, worldPack, type RulePack, type WorldgenSpec } from '@comrade/fusion';
 import { MMO_WORLDGEN_DEFAULT, PERSISTENT_RULES_V1, spawnRegionInBand, type MmoRulesProfile } from '@comrade/contracts';
+
+/** Bridges laid over water crossings in each newly generated frontier region. */
+export const FRONTIER_BRIDGES = 3;
 import { mmoOne, mmoQuery } from './db.js';
 import { createRegion, getRegion, getSettlement, joinWorld, memberPowerScores, type RegionRow } from './store.js';
 import { engineFingerprint, regionFingerprints } from './fingerprints.js';
@@ -89,7 +92,11 @@ export async function ensureSpawnRegion(args: {
   // regenerate identical terrain. Diagnostics record which attempts were
   // rejected so bad generations are explainable after the fact.
   const seed = randomInt(1, 0x7fffffff);
-  const worldgen = worldgenSpecFor(pack, rules.worldgen ?? MMO_WORLDGEN_DEFAULT, seed);
+  // F3D (owner decision, 3 December 2026): new frontier regions are generated
+  // with bridges. The count lives in each region's own stored worldgen spec —
+  // not the world-wide rules profile — so regions created before this keep
+  // their exact spec and content fingerprint, and only new regions change.
+  const worldgen = { ...worldgenSpecFor(pack, rules.worldgen ?? MMO_WORLDGEN_DEFAULT, seed), bridges: rules.worldgen?.bridges ?? FRONTIER_BRIDGES };
   const gen = generateWorldMap(pack, worldgen, seed);
   const sim = {
     packId: pack.id, mapId: 'worldgen', seed, worldgen, players,
