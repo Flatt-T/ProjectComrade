@@ -80,6 +80,13 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // THU-2943: the 2D renderer draws the land beyond seamless region edges
+    // (presentation only). Engine-compat against d762…: IDENTICAL on all three.
+    artifact: '5d721d325fcda4e5ffb7bbcca141ed07f04655960939a6ba22b46f189cc99fe7',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {
