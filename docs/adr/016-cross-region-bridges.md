@@ -1,6 +1,6 @@
 # ADR 016 — Cross-region bridges (F3D ENG-045)
 
-Status: accepted for the current world topology, 3 December 2026. Revisit when regions gain spatial adjacency.
+Status: accepted for the current world topology, 3 December 2026. Superseded in direction by the owner decision below: regions become an invisible computational partition of one continuous world, which makes the seam protocol required work.
 
 ## Context
 
@@ -27,3 +27,13 @@ In the persistent world as built (PW07–PW34), **regions are not spatially adja
 
 - All acceptance criteria that apply to the shipped topology hold: one fenced authority changes bridge state, no stale neighbour exists to admit onto a removed deck, and entity identity is preserved across transfers.
 - Seam bridges become a world-design decision, not an engine gap. Introducing adjacent regions is the trigger to build the protocol above.
+
+## Owner direction — 3 December 2026
+
+> World regions should be transparent to players; regions were only set up to manage computation. No visible regions.
+
+The target is one continuous world. Players never see or choose a region. Regions become an internal partition of a single map, with seams the simulation coordinates across. Consequences for this ADR:
+
+- The single-region rule and the edge validator are now **interim** safeguards, correct for the shipped topology, until seamless regions exist.
+- The seam protocol above becomes **required** work, together with the wider seamless-world programme it belongs to. That programme covers contiguous region layout, seamless unit movement and visibility across seams, cross-seam combat and targeting, handover of entities at seams under one authority, and removing region choice from the player transfer UI.
+- Cross-region bridges (ENG-045) are delivered as part of that programme, with the injection evidence listed above, before the edge validator is relaxed.
