@@ -355,6 +355,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         } else r.renderer.ghost = null;
         for (const id of [...r.renderer.selected]) { const e = r.game.entities.get(id); if (!e || e.hp <= 0) r.renderer.selected.delete(id); }
         r.renderer.draw(alpha);
+        drawBorderContacts(r.renderer);
         if (now - mmTimer > 200 && minimap.current) { mmTimer = now; r.renderer.drawMinimap(minimap.current, false); }
         if (now - uiTimer > 250) {
           uiTimer = now;
@@ -395,6 +396,28 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
     };
     raf = requestAnimationFrame(loop);
 
+    // THU-2943: units just across this region's borders (server-filtered to
+    // frontiers the player is standing at), drawn past the map edge.
+    let borderUnits: { x: number; y: number; kind: string; relation: string; color: string; hpFrac: number }[] = [];
+    const offBorder = conn.on(m => { if (m.type === 'borderView' && m.regionId === regionId) borderUnits = m.units; });
+    const drawBorderContacts = (view: FusionRenderer) => {
+      if (!borderUnits.length || !canvas.current) return;
+      const ctx = canvas.current.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (const u of borderUnits) {
+        const p = view.toScreen(u.x * 256, u.y * 256);
+        const r0 = u.kind === 'structure' ? 9 : u.kind === 'infantry' ? 4 : 6;
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = u.color;
+        ctx.beginPath(); ctx.arc(p.x, p.y, r0 * Math.max(0.6, view.camera.zoom), 0, Math.PI * 2); ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = u.relation === 'own' ? '#7dff7a' : u.relation === 'ally' ? '#6fb6ff' : '#ff5a4a';
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
     const keydown = (ev: KeyboardEvent) => {
       if (typingIn(ev.target)) return;
       keys.current.add(ev.key);
@@ -420,6 +443,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
       cancelAnimationFrame(raf); observer.disconnect(); ticker?.terminate();
       offNotes();
       window.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup);
+      offBorder();
       session?.dispose(); conn.close(); rig.current = null;
       viewCtl.current?.dispose(); viewCtl.current = null;
       window.clearInterval(protTimer);

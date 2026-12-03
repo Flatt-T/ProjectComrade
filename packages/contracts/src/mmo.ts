@@ -858,6 +858,8 @@ export type MmoServerMessage =
   | MmoCommandResult
   | MmoObservationMessage
   | MmoNotificationMessage
+  /** THU-2943: units just across this region's borders, in this region's cells. */
+  | { protocol: typeof MMO_PROTOCOL; type: 'borderView'; regionId: string; units: { x: number; y: number; type: string; kind: string; relation: 'own' | 'ally' | 'other'; color: string; hpFrac: number }[] }
   | { protocol: typeof MMO_PROTOCOL; type: 'error'; code: string; message: string };
 
 // ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@ import { RegionRunner } from '../../apps/service/src/mmo/runner.js';
 import { createWorldHandler } from '../../apps/service/src/mmo/world.js';
 import { seedFixtureWorld, type FixtureWorld } from '../../apps/service/src/mmo/fixture.js';
 import { ensureWorldLayout, neighbourRegion, placeNewRegion, spiralCell, tileOf } from '../../apps/service/src/mmo/layout.js';
+import { BORDER_BAND, BORDER_SIGHT, borderView } from '../../apps/service/src/mmo/border-view.js';
 import { PACKS, LEPTONS, passable } from '../../packages/fusion/src/index.js';
 import { PERSISTENT_RULES_V1, MMO_PROTOCOL, mmoEntityId, type MmoCommandMessage, type MmoWorldAction } from '../../packages/contracts/src/index.js';
 
@@ -144,5 +145,41 @@ describeDb('seamless world hand-over (THU-2943, real PostgreSQL + two runners)',
     const res = await act(a, fx.regionId, fx.players[0].playerId,
       { t: 'seamMove', entityIds: [mmoEntityId(fx.regionId, any.id)], edge: 'north', along: 5 } as MmoWorldAction);
     expect(res).toMatchObject({ accepted: false, reason: 'WORLD_EDGE' });
+  });
+
+  it('shows units just across a border only to a player standing at that frontier', async () => {
+    const live = (id: string) => {
+      const r = id === fx.regionId ? a : id === destId ? b : undefined;
+      const game = r?.currentGame;
+      return r && game ? { game, slotFor: (pid: string) => r.slotForPlayer(pid) ?? undefined } : undefined;
+    };
+    const ga = a.currentGame!, gb = b.currentGame!;
+    const p0 = fx.players[0].playerId;
+    const slotA = a.slotForPlayer(p0)!;
+    // Clear p0's units away from A's east frontier first.
+    for (const e of [...ga.entities.values()]) if (e.owner === slotA && e.kind === 'unit' && Math.floor(e.x / LEPTONS) >= ga.map.w - 1 - BORDER_SIGHT) ga.entities.delete(e.id);
+    // Something stands just inside B's west border.
+    let cell = -1;
+    for (let y = 10; y < gb.map.h - 10 && cell < 0; y++) for (let x = 2; x < 6; x++) {
+      const i = y * gb.map.w + x;
+      if (passable(gb.pack, gb.map, i, 'vehicle') && !gb.map.occupied[i] && !gb.unitInCell(i)) { cell = i; break; }
+    }
+    const scout = gb.spawnUnit('lighttank', b.slotForPlayer(p0)!, cell);
+    expect(await borderView(fx.regionId, p0, live)).toEqual([]); // not at the frontier: nothing
+    // p0 brings a unit to A's east frontier: the scout across the border appears.
+    let near = -1;
+    for (let y = 5; y < ga.map.h - 5 && near < 0; y++) {
+      const i = y * ga.map.w + (ga.map.w - 4);
+      if (passable(ga.pack, ga.map, i, 'vehicle') && !ga.map.occupied[i]) near = i;
+    }
+    ga.spawnUnit('lighttank', slotA, near);
+    const seen = await borderView(fx.regionId, p0, live);
+    const s0 = seen.find(u => Math.abs(u.y - scout.y / LEPTONS) < 0.01);
+    expect(s0).toBeTruthy();
+    expect(s0!.x).toBeGreaterThanOrEqual(ga.map.w); // past A's east edge, in A's coordinates
+    expect(s0!.x).toBeCloseTo(ga.map.w + scout.x / LEPTONS);
+    expect(s0!.relation).toBe('own');
+    // Nothing from beyond the band is included.
+    expect(seen.every(u => u.x - ga.map.w <= BORDER_BAND + 1)).toBe(true);
   });
 });

@@ -205,6 +205,13 @@ export class RegionService {
     return obs && epoch ? { ...obs, epoch, regionId } : undefined;
   }
 
+  /** THU-2943 border view: a live region's game and slot lookup, read-only. */
+  liveRegion(regionId: string): { game: import('@comrade/fusion').Game; slotFor(playerId: string): number | undefined } | undefined {
+    const r = this.entries.get(regionId)?.runner;
+    const game = r?.currentGame;
+    return r && game ? { game, slotFor: (playerId: string) => r.slotForPlayer(playerId) ?? undefined } : undefined;
+  }
+
   /** The player's current sim slot in a live region (settlement can follow subscribe). */
   liveSlotFor(regionId: string, playerId: string): number | null {
     return this.entries.get(regionId)?.runner.slotForPlayer(playerId) ?? null;

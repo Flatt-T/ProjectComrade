@@ -12,6 +12,7 @@
 // necessarily contains full engine state including other players' hidden units.
 // Fog of war is enforced at render time only; this exposure is documented in
 // docs/persistent-world/DECISIONS.md (DEC-IMPL-9).
+import { borderView } from './border-view.js';
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { WebSocketServer } from 'ws';
@@ -40,6 +41,7 @@ import { sendSesEmail } from './ses.js';
 import { log } from '../ops.js';
 
 const OBSERVE_MS = 2_000;
+const BORDER_MS = 1_000;
 const DISPATCH_MS = 250;
 const NOTIFY_MS = 2_000;
 const MAX_SUBSCRIPTIONS = 4;
@@ -109,6 +111,7 @@ export class MmoGateway {
   private conns = new Set<Conn>();
   private service: RegionService;
   private observeTimer?: ReturnType<typeof setInterval>;
+  private borderTimer?: ReturnType<typeof setInterval>;
   private dispatchTimer?: ReturnType<typeof setInterval>;
   private notifyTimer?: ReturnType<typeof setInterval>;
   private readonly workerId = randomUUID();
@@ -421,6 +424,17 @@ export class MmoGateway {
   }
 
   /** Push authoritative observations so clients can verify their sim checksum. */
+  /** THU-2943: send each subscriber what stands just across its region's borders. */
+  private borders() {
+    for (const conn of this.conns) {
+      for (const [regionId, sub] of conn.subs) {
+        void borderView(regionId, sub.playerId, id => this.service.liveRegion(id)).then(units => {
+          send(conn.ws, { protocol: MMO_PROTOCOL, type: 'borderView', regionId, units });
+        }).catch(() => undefined);
+      }
+    }
+  }
+
   private observe() {
     for (const conn of this.conns) {
       for (const regionId of conn.subs.keys()) {
@@ -495,12 +509,15 @@ export class MmoGateway {
     this.notifyTimer.unref?.();
     this.observeTimer = setInterval(() => this.observe(), OBSERVE_MS);
     this.observeTimer.unref?.();
+    this.borderTimer = setInterval(() => this.borders(), BORDER_MS);
+    this.borderTimer.unref?.();
   }
 
   async stop() {
     if (this.dispatchTimer) clearInterval(this.dispatchTimer);
     if (this.notifyTimer) clearInterval(this.notifyTimer);
     if (this.observeTimer) clearInterval(this.observeTimer);
+    if (this.borderTimer) clearInterval(this.borderTimer);
     for (const conn of this.conns) conn.ws.terminate();
     this.conns.clear();
   }
