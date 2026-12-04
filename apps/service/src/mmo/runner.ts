@@ -15,7 +15,7 @@ import type { PoolClient } from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   Game, SUPPLY_UPKEEP_TICKS, captureGame, restoreGame, isMcvUnit, nearestCell, passable, regionSitePlan, registryPacks, starterPicks, structureRoles, toCell,
-  type Command, type Entity, type GameSetup, type TransferManifestEntry, type WorldgenSpec,
+  type Command, type EconomyTuning, type Entity, type GameSetup, type TransferManifestEntry, type WorldgenSpec,
 } from '@comrade/fusion';
 import {
   computePowerScore, mmoEntityId, mmoSimEntityId, newProtection, PERSISTENT_RULES_V1,
@@ -292,6 +292,24 @@ export class RegionRunner {
     });
     return true;
   }
+  /**
+   * THU-2944: every region adopts the pinned profile's economy through one
+   * journaled 'rules' event, applied at the next tick boundary like any other
+   * journaled input. Never through the genesis setup: a region without a
+   * checkpoint replays from genesis, and that replay must stay as it ran.
+   */
+  private async adoptEconomy(): Promise<void> {
+    const g = this.game, economy = this.opts.rules.economy;
+    if (!g?.mmo || g.mmo.economy || !economy || this.epoch === undefined) return;
+    await mmoTransaction(async tx => {
+      await assertRegionFence(tx, { regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch! });
+      await appendRegionEvent(tx, {
+        regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch!,
+        tick: g.tick, kind: 'rules', payload: { v: 1, economy },
+      });
+    });
+    this.opts.log('region-economy-adopted', { regionId: this.opts.regionId, tick: g.tick });
+  }
   get authorityEpoch() { return this.epoch; }
   /** Journal position the live sim state represents (for snapshot headers). */
   get appliedSeq(): string { return this.lastAppliedSeq.toString(); }
@@ -498,6 +516,7 @@ export class RegionRunner {
     // Ordered arrivals replay from the tail. Older transfers still need the
     // terminal-receipt and manifest check before live work resumes.
     await this.rebindCompletedTransfers();
+    await this.adoptEconomy();
 
     // Active regions recover missed wall time. A hibernated checkpoint re-anchors
     // after its tail: its slept time was already covered by journaled accrual.
@@ -862,7 +881,7 @@ export class RegionRunner {
         }
       }
     }
-    const pending = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'seam'], 1);
+    const pending = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'seam', 'rules'], 1);
     if (pending.length) return false;
     const due = await mmoOne<{ n: string }>(
       `select count(*)::text as n from scheduled_job
@@ -959,7 +978,7 @@ export class RegionRunner {
     for (;;) {
       // Renew before applying events, which can write through the fence.
       if (this.leaseHeartbeatDue()) await this.renewDuringAdvance();
-      const events = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'transfer', 'seam'], 64);
+      const events = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'transfer', 'seam', 'rules'], 64);
       if (!events.length) {
         await this.drainSalvageEvents();
         await this.drainDepartEvents();
@@ -1013,7 +1032,7 @@ export class RegionRunner {
    * committed-plan event does not enqueue its effects a second time.
    */
   private async replayCommittedTail(afterSeq: bigint): Promise<void> {
-    const kinds = ['command', 'scheduled', 'accrual', 'transfer', 'seam'];
+    const kinds = ['command', 'scheduled', 'accrual', 'transfer', 'seam', 'rules'];
     let cursor = afterSeq;
     // Pre-plan fan-out is fetched lazily once and grouped by journal position.
     let fanout: Map<string, { slot: number; atTick: number; command: Command }[]> | null = null;
@@ -1977,6 +1996,15 @@ export class RegionRunner {
         };
       }
       return { v: 1, result: { accepted: false, reason: 'UNSUPPORTED_ACTION', action: action.t }, intent, simEffects: [] };
+    }
+    if (event.event_kind === 'rules') {
+      // THU-2944: the region adopts the economy at the next tick boundary.
+      const economy = (payload as { economy?: unknown }).economy;
+      if (!economy || typeof economy !== 'object') return { v: 1, result: { rules: 'ignored' }, simEffects: [] };
+      return {
+        v: 1, result: { rules: 'economy' },
+        simEffects: [{ t: 'enqueue', slot: -1, atTick: this.game!.tick + 1, command: { t: 'setEconomy', economy: economy as EconomyTuning } }],
+      };
     }
     if (event.event_kind === 'seam') {
       // THU-2943: shots fired across a seam at this region's entities. The

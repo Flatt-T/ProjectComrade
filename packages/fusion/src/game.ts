@@ -7,6 +7,10 @@ import { Doctrine, FactionDef, InfiltrationEffect, MapPreset, MoveClass, QueueKi
 import { runAI, AIState, AILevel, AI_LEVELS, createAIState } from './ai.js';
 import { isHarvesterUnit, isMcvUnit, structureRoles } from './recovery.js';
 import { starterPicks } from './starter.js';
+import {
+  CONTESTED, NEUTRAL_DOCTRINE, armsClass, claimIncome, claimSizes, computeTerritory, doctrineFor, groupKey,
+  type EconomyTuning, type PerimeterGroup, type SectDoctrine,
+} from './economy.js';
 
 export type Command =
   | { t: 'move'; ids: number[]; x: number; y: number }
@@ -68,7 +72,17 @@ export type Command =
    *  the only authority that applies it; fx/fy is the shooter's position in
    *  this region's leptons (outside the map), `by` the shooter's slot here or
    *  -1, `rank` its veterancy rank. Re-validated deterministically on apply. */
-  | { t: 'seamHit'; target: number; weapon: string; by: number; rank: number; fx: number; fy: number };
+  | { t: 'seamHit'; target: number; weapon: string; by: number; rank: number; fx: number; fy: number }
+  /** Persistent profile only (THU-2944): switch the sect-doctrine and
+   *  territory economy on from this tick. A journaled system input, so a live
+   *  region adopts it at one exact tick and every replay agrees. */
+  | { t: 'setEconomy'; economy: EconomyTuning }
+  /** Persistent profile only (THU-2944): grant (or revoke) another player free
+   *  passage through this player's claimed territory. */
+  | { t: 'setCrossing'; slot: number; to: number; on: boolean }
+  /** Persistent profile only (THU-2944): credits to a member of the same
+   *  alliance; only a land-holding alliance may trade. */
+  | { t: 'tradeCredits'; slot: number; to: number; amount: number };
 
 export interface PlayerSetup {
   name: string; faction: string; ai: boolean; team?: number; level?: AILevel; ally?: number; autoRepair?: boolean;
@@ -197,6 +211,9 @@ export interface MmoTuning {
     depotRadiusCells: number;
     techGrantTicks: number;
   };
+  /** THU-2944 sect doctrine and territory economy. Absent: off (regions that
+   *  predate it replay unchanged until a journaled setEconomy turns it on). */
+  economy?: EconomyTuning;
 }
 
 /** Supply upkeep cadence: one in-game minute at the 15 Hz tick rate. */
@@ -428,6 +445,8 @@ export interface Player {
   /** Persistent mashup worlds (PW28): def ids the player's loadout may use.
    *  Present only on the universal pack; snapshots carry it verbatim. */
   allowedDefs?: string[];
+  /** THU-2944: slots this player grants free passage through their territory. */
+  crossing?: number[];
 }
 
 export interface Projectile { id: number; owner: number; weapon: string; x: number; y: number; sx: number; sy: number; tx: number; ty: number; target: number; source: number }
@@ -742,6 +761,12 @@ export class Game {
   worldgenReport?: WorldgenReport;
   /** Starting credits for late joiners (the setup preset, resolved once). */
   private startMoney = 0;
+  /** THU-2944: claimed territory per cell (0 none, 1 contested, else a group key); null until computed. */
+  territory: Int32Array | null = null;
+  private claimCache: Map<number, number> | null = null;
+  /** Pure in (pack, loadout, faction): cached per player, refreshed when either changes. */
+  /** Created lazily: restored games are built without running field initialisers. */
+  private doctrineCache?: Map<number, { d: SectDoctrine; defs?: string[]; faction: string }>;
 
   constructor(setup: GameSetup) {
     // PW14/PW24: persistent games resolve carriers and site defs; classic matches keep the raw pack.
@@ -1018,6 +1043,24 @@ export class Game {
     }
     // THU-2943: a shot from across a region seam is a system input, not a player order.
     if (cmd.t === 'seamHit') { if (this.persistent) this.seamHit(cmd); return; }
+    if (cmd.t === 'setEconomy') {
+      if (this.persistent && this.mmo) {
+        this.mmo.economy = cmd.economy;
+        this.doctrineCache?.clear();
+        this.recomputeTerritory();
+      }
+      return;
+    }
+    if (cmd.t === 'setCrossing') {
+      const p = this.players[cmd.slot];
+      if (this.persistent && p && cmd.to !== cmd.slot && this.players[cmd.to]) {
+        const list = (p.crossing ?? []).filter(s => s !== cmd.to);
+        if (cmd.on) list.push(cmd.to);
+        p.crossing = list.sort((a, b) => a - b);
+      }
+      return;
+    }
+    if (cmd.t === 'tradeCredits') { if (this.persistent) this.tradeCredits(cmd.slot, cmd.to, cmd.amount); return; }
     const player = this.players[slot];
     if (!player || player.defeated || !player.connected) return;
     // F3D rule 7: a support-lost entity is fenced — no command touches it until it is placed.
@@ -1242,7 +1285,10 @@ export class Game {
       this.production(p);
       if (this.mmo && this.tick % SUPPLY_UPKEEP_TICKS === 0) this.mmoUpkeep(p);
       if (p.autoRepair && this.tick % AUTO_REPAIR_TICKS === 0) this.autoRepairBase(p);
+      if (this.mmo?.economy && this.tick % SUPPLY_UPKEEP_TICKS === 0) this.economyMinute(p);
     }
+    const terr = this.mmo?.economy?.territory;
+    if (terr && this.tick % Math.max(1, terr.recomputeTicks) === 0) this.recomputeTerritory();
     for (const e of this.entities.values()) {
       e.px = e.x; e.py = e.y;
       if (e.hp <= 0) continue;
@@ -1305,7 +1351,11 @@ export class Game {
     const ids = [def.weapon, def.deployWeapon, def.altWeapon];
     return ids.some(id => id && this.pack.weapons[id] && weaponCanTarget(this.pack.weapons[id], kind));
   }
-  sightOf(e: Entity) { return e.kind === 'unit' ? this.pack.units[e.type].sight : this.pack.structures[e.type].sight; }
+  sightOf(e: Entity) {
+    if (e.kind !== 'unit') return this.pack.structures[e.type].sight;
+    const base = this.pack.units[e.type].sight;
+    return this.mmo?.economy?.doctrines && e.owner >= 0 ? base + this.sectDoctrine(e.owner).sightCells : base;
+  }
   armorOf(e: Entity) { return e.kind === 'unit' ? this.pack.units[e.type].armor : this.pack.structures[e.type].armor; }
 
   private blank(type: string, kind: 'unit' | 'structure', owner: number, x: number, y: number, hp: number): Entity {
@@ -1624,7 +1674,9 @@ export class Game {
   private mmoUpkeep(p: Player) {
     const t = this.mmo;
     if (!t || t.upkeepPerPointPerMinute <= 0) return;
-    const due = t.upkeepPerPointPerMinute * this.supplyPoints(p);
+    let due = t.upkeepPerPointPerMinute * this.supplyPoints(p);
+    // THU-2944: the best-armed sects pay more to keep their armies in the field.
+    if (t.economy?.doctrines) due = Math.floor((due * (100 + this.sectDoctrine(p.slot).upkeepSurcharge)) / 100);
     if (due > 0) p.credits = Math.max(0, p.credits - due);
   }
 
@@ -1752,8 +1804,11 @@ export class Game {
     if (item.startsWith(UPGRADE)) return this.pack.structures[item.slice(UPGRADE.length)]?.upgradeCost ?? 0;
     if (item.startsWith(STARPORT)) return Math.floor(((this.pack.units[item.slice(STARPORT.length)]?.cost ?? 0) * this.market) / 100);
     const unit = this.pack.units[item];
-    if (unit && p?.costReduction && unit.kind !== 'infantry') return Math.floor((unit.cost * (100 - p.costReduction)) / 100);
-    return (this.pack.structures[item] ?? unit)?.cost ?? 0;
+    const cost = unit && p?.costReduction && unit.kind !== 'infantry' ? Math.floor((unit.cost * (100 - p.costReduction)) / 100)
+      : (this.pack.structures[item] ?? unit)?.cost ?? 0;
+    // THU-2944: lightly-armed sects field their units for less.
+    if (unit && p && this.mmo?.economy?.doctrines) return Math.floor((cost * (100 - this.sectDoctrine(p.slot).costDiscount)) / 100);
+    return cost;
   }
 
   private startBuild(p: Player, item: string) {
@@ -1804,8 +1859,11 @@ export class Game {
       const cost = this.costOf(item, p);
       const speed = fast ? (fast.speed.get(kind) ?? this.productionSpeed(p, factories)) : this.productionSpeed(p, factories);
       if (fast && !fast.speed.has(kind)) fast.speed.set(kind, speed);
+      // THU-2944: lightly-armed sects also train and build their units faster.
+      const rate = this.mmo?.economy?.doctrines && UNIT_QUEUES.has(kind)
+        ? Math.floor((speed * (100 + this.sectDoctrine(p.slot).buildSpeed)) / 100) : speed;
       // Credits are charged as production progresses, like the originals.
-      q.acc += Math.floor((100 * speed) / this.pack.buildTicksPer100);
+      q.acc += Math.floor((100 * rate) / this.pack.buildTicksPer100);
       let pay = Math.floor(q.acc / 100);
       q.acc -= pay * 100;
       pay = Math.min(pay, cost - q.paid, p.credits);
@@ -2216,7 +2274,8 @@ export class Game {
     } else u.facing = want;
     u.turret = u.facing;
     const terrainSpeed = cls === 'aircraft' ? 100 : this.pack.terrains[this.map.terrain[this.cellOf(u)]].speed || 100;
-    const step = Math.max(1, Math.floor((def.speed * terrainSpeed) / 100));
+    let step = Math.max(1, Math.floor((def.speed * terrainSpeed) / 100));
+    if (this.mmo?.economy) step = this.economyStep(u, step);
     const d = dist(u.x, u.y, tx, ty);
     let nx = u.x, ny = u.y;
     if (d <= step) { nx = tx; ny = ty; } else {
@@ -3031,6 +3090,11 @@ export class Game {
       const bp = this.players[by];
       if (bp?.recovering) bp.recoveryAttacked = true;
     }
+    // THU-2944: holders fight harder on their own claimed ground.
+    const terr = this.mmo?.economy?.territory;
+    if (terr && this.territory && e.owner >= 0 && by !== e.owner && this.onOwnGround(e)) {
+      amount = Math.max(1, Math.floor((amount * (100 - terr.homeArmourPercent)) / 100));
+    }
     e.hp -= amount;
     if (e.hp <= 0) {
       e.hp = 0;
@@ -3378,12 +3442,150 @@ export class Game {
     }
   }
 
+  // ---------------------------------------------------------------- economy (THU-2944)
+
+  /** A player's sect doctrine (neutral unless the doctrine economy is on). */
+  sectDoctrine(slot: number): SectDoctrine {
+    const t = this.mmo?.economy?.doctrines;
+    const p = this.players[slot];
+    if (!t || !p) return NEUTRAL_DOCTRINE;
+    const cache = this.doctrineCache ??= new Map();
+    const hit = cache.get(slot);
+    if (hit && hit.defs === p.allowedDefs && hit.faction === p.faction) return hit.d;
+    {
+      const canUse = (id: string) => {
+        const def = this.pack.units[id];
+        return !!def && (p.allowedDefs ? p.allowedDefs.includes(id) : factionCanUse(def, p.faction, p.side));
+      };
+      const d = doctrineFor(armsClass(this.pack, canUse), t);
+      cache.set(slot, { d, defs: p.allowedDefs, faction: p.faction });
+      return d;
+    }
+  }
+
+  /** The claim group a player belongs to: their alliance, or themselves. */
+  claimKey(slot: number): number {
+    const p = this.players[slot];
+    return p ? groupKey(slot, p.ally) : 0;
+  }
+
+  /** Cells claimed by a player's group (0 when it holds no land). */
+  claimedCells(slot: number): number {
+    if (!this.territory) return 0;
+    this.claimCache ??= claimSizes(this.territory);
+    return this.claimCache.get(this.claimKey(slot)) ?? 0;
+  }
+
+  private isPerimeter(e: Entity): boolean {
+    if (e.kind !== 'structure' || e.hp <= 0 || e.owner < 0) return false;
+    const def = this.structDef(e);
+    return !!def.wall || def.queue === 'defense';
+  }
+
+  /** Recompute every claim from the standing walls and defences. */
+  recomputeTerritory() {
+    const t = this.mmo?.economy?.territory;
+    if (!t) { this.territory = null; this.claimCache = null; return; }
+    const { w, h } = this.map;
+    const natural = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      const td = this.pack.terrains[this.map.terrain[i]];
+      if (td && !td.foot && !td.vehicle && !td.water) natural[i] = 1;
+    }
+    const groups = new Map<number, PerimeterGroup>();
+    for (let i = 0; i < w * h; i++) {
+      const id = this.map.occupied[i];
+      if (!id) continue;
+      const e = this.entities.get(id);
+      if (!e || !this.isPerimeter(e)) continue;
+      const key = this.claimKey(e.owner);
+      if (!key) continue;
+      let g = groups.get(key);
+      if (!g) { g = { key, cells: [] }; groups.set(key, g); }
+      g.cells.push(i);
+    }
+    this.territory = computeTerritory(w, h, natural, [...groups.values()], t);
+    this.claimCache = null;
+  }
+
+  /** True when an entity stands on land its own group claims. */
+  private onOwnGround(e: Entity): boolean {
+    const key = this.territory?.[this.cellOf(e)] ?? 0;
+    return key > CONTESTED && key === this.claimKey(e.owner);
+  }
+
+  /** May units of `slot` pass freely through the claim `key`? */
+  private crossingAllowed(slot: number, key: number): boolean {
+    if (this.claimKey(slot) === key) return true;
+    for (const p of this.players) if (p.crossing?.includes(slot) && this.claimKey(p.slot) === key) return true;
+    return false;
+  }
+
+  /** Movement under the economy: sect pace, and the drag of crossing a border uninvited. */
+  private economyStep(u: Entity, step: number): number {
+    const eco = this.mmo!.economy!;
+    let s = step;
+    if (eco.doctrines && u.owner >= 0) s = Math.floor((s * (100 + this.sectDoctrine(u.owner).moveSpeed)) / 100);
+    if (eco.territory && this.territory && u.owner >= 0) {
+      const key = this.territory[this.cellOf(u)];
+      if (key > CONTESTED && !this.crossingAllowed(u.owner, key)) s = Math.floor((s * (100 - eco.territory.intruderSlowPercent)) / 100);
+    }
+    return Math.max(1, s);
+  }
+
+  /** Once a minute: territory income and home repair, and the sect's field repair. */
+  private economyMinute(p: Player) {
+    const eco = this.mmo!.economy!;
+    const t = eco.territory;
+    if (t && this.territory) {
+      const cells = this.claimedCells(p.slot);
+      if (cells > 0) {
+        // The group's income is shared by its members who hold part of the border.
+        const key = this.claimKey(p.slot);
+        const holders: number[] = [];
+        for (const q of this.players) {
+          if (q.defeated || this.claimKey(q.slot) !== key) continue;
+          for (const e of this.entities.values()) if (e.owner === q.slot && this.isPerimeter(e)) { holders.push(q.slot); break; }
+        }
+        const at = holders.indexOf(p.slot);
+        if (at >= 0) {
+          const total = claimIncome(cells, t);
+          const share = Math.floor(total / holders.length) + (at === 0 ? total % holders.length : 0);
+          p.credits += share;
+        }
+      }
+    }
+    const field = eco.doctrines ? this.sectDoctrine(p.slot).fieldRepair : 0;
+    const home = t && this.territory ? t.homeRepairPercentPerMinute : 0;
+    if (!field && !home) return;
+    for (const e of this.entities.values()) {
+      if (e.owner !== p.slot || e.hp <= 0 || e.hp >= e.maxHp) continue;
+      let pct = e.kind === 'unit' ? field : 0;
+      if (home && this.onOwnGround(e)) pct += home;
+      if (pct > 0) e.hp = Math.min(e.maxHp, e.hp + Math.max(1, Math.floor((e.maxHp * pct) / 100)));
+    }
+  }
+
+  /** Alliance trade: credits move only within a land-holding alliance. */
+  private tradeCredits(from: number, to: number, amount: number) {
+    const a = this.players[from], b = this.players[to];
+    if (!a || !b || from === to || a.defeated || b.defeated) return;
+    if (!this.mmo?.economy?.territory || a.ally < 0 || a.ally !== b.ally) return;
+    if (this.claimedCells(from) <= 0) return;
+    const n = Math.min(Math.max(0, Math.floor(amount)), a.credits);
+    if (n <= 0) return;
+    a.credits -= n; b.credits += n;
+  }
+
   /** Veterancy: kills earn experience worth the victim's cost. */
   private award(source: number, victim: Entity) {
     const vet = this.pack.veterancy;
     const src = this.entities.get(source);
     if (!vet || !src || src.kind !== 'unit' || src.hp <= 0) return;
-    src.xp += victim.kind === 'unit' ? this.unitDef(victim).cost : this.structDef(victim).cost;
+    const worth = victim.kind === 'unit' ? this.unitDef(victim).cost : this.structDef(victim).cost;
+    // THU-2944: lightly-armed sects learn faster from every fight.
+    src.xp += this.mmo?.economy?.doctrines && src.owner >= 0
+      ? Math.floor((worth * (100 + this.sectDoctrine(src.owner).veterancy)) / 100) : worth;
     const cost = Math.max(1, this.unitDef(src).cost);
     const rank = src.xp >= cost * vet.elite ? 2 : src.xp >= cost * vet.veteran ? 1 : 0;
     if (rank > src.rank) { src.rank = rank; const fx = this.effect('promote', src.x, src.y, rank, 0, 30); fx.owner = src.owner; }
@@ -3965,6 +4167,15 @@ export class Game {
         p.visible[i] = 1; p.explored[i] = 1;
       });
     }
+    // THU-2944: a claim's holders see every intruder inside their borders.
+    if (this.territory && this.mmo?.economy?.territory) {
+      for (const u of this.entities.values()) {
+        if (u.kind !== 'unit' || u.hp <= 0 || u.owner < 0 || u.carriedBy) continue;
+        const i = this.cellOf(u), key = this.territory[i];
+        if (key <= CONTESTED || key === this.claimKey(u.owner)) continue;
+        for (const p of this.players) if (this.claimKey(p.slot) === key) { p.visible[i] = 1; p.explored[i] = 1; }
+      }
+    }
     this.reveals = this.reveals.filter(r => r.until > this.tick);
     for (const r of this.reveals) {
       const p = this.players[r.owner];
@@ -4352,6 +4563,7 @@ export class Game {
         // chunked caller preserve that absolute cadence across chunks.
         if (this.mmo && (this.tick + offsetTicks + i + 1) % SUPPLY_UPKEEP_TICKS === 0) this.mmoUpkeep(p);
         if (p.autoRepair && (this.tick + offsetTicks + i + 1) % AUTO_REPAIR_TICKS === 0) this.autoRepairBase(p);
+        if (this.mmo?.economy && (this.tick + offsetTicks + i + 1) % SUPPLY_UPKEEP_TICKS === 0) this.economyMinute(p);
       }
       // Effects are cosmetic and tick-frozen here; keep the same bound step() uses.
       if (this.effects.length > 400) this.effects = this.effects.slice(-300);

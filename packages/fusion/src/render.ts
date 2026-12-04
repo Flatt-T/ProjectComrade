@@ -200,6 +200,7 @@ export class FusionRenderer {
     this.drawConcrete(view);
     this.drawRelief(view);
     this.drawBridges();
+    this.drawTerritory(view);
     this.fx.drawDecals(ctx, this.iso);
     this.drawResources(view);
     this.drawCrates(view);
@@ -498,6 +499,45 @@ export class FusionRenderer {
   }
 
   /** F3D bridges in the 2D view: decks by span condition, rebuild scaffolds, repair huts. */
+  /** THU-2944: claimed land outlined at its borders — green yours, blue allied, red anyone else's. */
+  private drawTerritory(view: { minX: number; maxX: number; minY: number; maxY: number }) {
+    const { ctx, game } = this;
+    const t = game.territory;
+    if (!t) return;
+    const { w, h } = game.map;
+    const me = game.players[this.viewer];
+    const mine = game.claimKey(this.viewer);
+    const allied = (k: number) => !!me && me.ally >= 0 && game.players.some(p => p.slot !== this.viewer && p.ally === me.ally && game.claimKey(p.slot) === k);
+    const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : t[y * w + x]);
+    const line = (ax: number, ay: number, bx: number, by: number) => {
+      const a = this.project(ax, ay), b = this.project(bx, by);
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    };
+    const paths = new Map<string, Array<() => void>>();
+    const q = 0.08;
+    for (let y = view.minY; y <= view.maxY; y++) {
+      for (let x = view.minX; x <= view.maxX; x++) {
+        const k = t[y * w + x];
+        if (k <= 0) continue;
+        const colour = k === mine ? 'rgba(90,255,120,0.85)' : k === 1 ? 'rgba(200,200,200,0.7)' : allied(k) ? 'rgba(110,180,255,0.85)' : 'rgba(255,90,80,0.85)';
+        let list = paths.get(colour);
+        if (!list) { list = []; paths.set(colour, list); }
+        if (at(x - 1, y) !== k) list.push(() => line(x + q, y, x + q, y + 1));
+        if (at(x + 1, y) !== k) list.push(() => line(x + 1 - q, y, x + 1 - q, y + 1));
+        if (at(x, y - 1) !== k) list.push(() => line(x, y + q, x + 1, y + q));
+        if (at(x, y + 1) !== k) list.push(() => line(x, y + 1 - q, x + 1, y + 1 - q));
+      }
+    }
+    ctx.lineWidth = 1.5;
+    for (const [colour, list] of paths) {
+      if (!list.length) continue;
+      ctx.strokeStyle = colour;
+      ctx.beginPath();
+      for (const f of list) f();
+      ctx.stroke();
+    }
+  }
+
   private drawBridges() {
     const { ctx, game } = this;
     const layouts = game.map.bridges;

@@ -13,6 +13,7 @@ export * from './persistent.js';
 export * from './worldgen.js';
 export * from './starter.js';
 export * from './recovery.js';
+export * from './economy.js';
 import { RulePack } from './rules.js';
 import { CLASSIC_PACKS, dunePack, ra1Pack, ra2Pack, tdPack } from './packs/index.js';
 import { FUSIONS, conquerPack, holdoutPack, irregularPack, leviathanPack } from './fusions/index.js';

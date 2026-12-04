@@ -8,7 +8,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   closeMmoDatabase, mmoOne, mmoQuery, resetMmoDatabase,
 } from '../../apps/service/src/mmo/db.js';
-import { mmoEntityId, MMO_PROTOCOL, type MmoCommandMessage } from '../../packages/contracts/src/index.js';
+import { mmoEntityId, MMO_PROTOCOL, PERSISTENT_RULES_V1, type MmoCommandMessage } from '../../packages/contracts/src/index.js';
+// THU-2944: these runners test journal commit ordering; keep the economy
+// adoption event out of their first-event fault windows.
+const NO_ECONOMY = { ...PERSISTENT_RULES_V1, economy: undefined };
+
 import { PACKS, type Command } from '../../packages/fusion/src/index';
 import { submitCommand } from '../../apps/service/src/mmo/commands.js';
 import { acquireRegionLease } from '../../apps/service/src/mmo/store.js';
@@ -129,7 +133,7 @@ describeDb('mmo commit boundary (PW29, real PostgreSQL + real Fusion sim)', () =
     const fx = await seedFixtureWorld({ leaseMs: 300_000 });
     const calls: unknown[] = [];
     let fail = true;
-    const runner = new RegionRunner({
+    const runner = new RegionRunner({ rules: NO_ECONOMY,
       regionId: fx.regionId, workerId: fx.workerId, leaseMs: 60_000,
       tickMs: TICK_MS, pollMs: POLL_MS,
       worldHandler: probeHandler(calls, { failAfterWrite: () => fail }),
@@ -172,7 +176,7 @@ describeDb('mmo commit boundary (PW29, real PostgreSQL + real Fusion sim)', () =
     const fx = await seedFixtureWorld({ leaseMs: 300_000 });
     const calls: unknown[] = [];
     let tripped = false;
-    const runner = new RegionRunner({
+    const runner = new RegionRunner({ rules: NO_ECONOMY,
       regionId: fx.regionId, workerId: fx.workerId, leaseMs: 60_000,
       tickMs: TICK_MS, pollMs: POLL_MS,
       worldHandler: probeHandler(calls),
@@ -206,7 +210,7 @@ describeDb('mmo commit boundary (PW29, real PostgreSQL + real Fusion sim)', () =
     const fx = await seedFixtureWorld({ leaseMs: 300_000 });
     const calls: unknown[] = [];
     let tripped = false;
-    const runner = new RegionRunner({
+    const runner = new RegionRunner({ rules: NO_ECONOMY,
       regionId: fx.regionId, workerId: fx.workerId, leaseMs: 60_000,
       tickMs: TICK_MS, pollMs: POLL_MS,
       worldHandler: probeHandler(calls),
@@ -242,7 +246,7 @@ describeDb('mmo commit boundary (PW29, real PostgreSQL + real Fusion sim)', () =
   it('duplicate command delivery deduplicates and a stale worker cannot receipt', async () => {
     const fx = await seedFixtureWorld({ leaseMs: 300_000 });
     const calls: unknown[] = [];
-    const runner = new RegionRunner({
+    const runner = new RegionRunner({ rules: NO_ECONOMY,
       regionId: fx.regionId, workerId: fx.workerId, leaseMs: 60_000,
       tickMs: TICK_MS, pollMs: POLL_MS,
       worldHandler: probeHandler(calls),
@@ -285,7 +289,7 @@ describeDb('mmo commit boundary (PW29, real PostgreSQL + real Fusion sim)', () =
   it('same-tick commands apply in journal order and a world op lands DB+sim effects together', async () => {
     const fx = await seedFixtureWorld({ leaseMs: 300_000 });
     const calls: unknown[] = [];
-    const runner = new RegionRunner({
+    const runner = new RegionRunner({ rules: NO_ECONOMY,
       regionId: fx.regionId, workerId: fx.workerId, leaseMs: 60_000,
       tickMs: TICK_MS, pollMs: POLL_MS,
       worldHandler: probeHandler(calls),
@@ -337,7 +341,7 @@ describeDb('mmo commit boundary (PW29, real PostgreSQL + real Fusion sim)', () =
         [fx.regionId, JSON.stringify({ sim: simFor(fx.players) })]);
       const calls: unknown[] = [];
       let trippedA = false, trippedB = false;
-      const runner = new RegionRunner({
+      const runner = new RegionRunner({ rules: NO_ECONOMY,
         regionId: fx.regionId, workerId: fx.workerId, leaseMs: 60_000,
         // Freeze wall-clock ticking: commands enqueue at tick 1 on both runs and
         // we step the engine manually, so fault retries cannot shift the tick.
