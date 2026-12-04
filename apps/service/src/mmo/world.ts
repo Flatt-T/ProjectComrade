@@ -38,6 +38,7 @@ import {
 } from './store.js';
 import { raiseNotification } from './notify.js';
 import { pickSpawnCell } from './spawn.js';
+import { handleBridgeClaim, handleBridgeExport } from './bridge/handlers.js';
 
 interface HandlerCtx {
   regionId: string; playerId: string; slot: number | undefined;
@@ -1281,6 +1282,14 @@ export function createWorldHandler(rules: MmoRulesProfile = PERSISTENT_RULES_V1)
             })),
           };
         }
+        case 'bridgeExport': {
+          // ADR 015: same starter-grant harvest gate as outbound barter (PW26).
+          return await handleBridgeExport(tx, action, ctx, rules, {
+            starterGrant: await barterStarterGrant(tx, ctx.regionId, rules),
+          });
+        }
+        case 'bridgeClaim':
+          return await handleBridgeClaim(tx, action, ctx);
         default:
           return { result: { accepted: false, reason: 'UNSUPPORTED_ACTION', action: action.t } };
       }

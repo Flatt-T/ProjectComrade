@@ -101,6 +101,8 @@ export interface GameSnapshotV1 {
     /** PW34: pending capture audit receipts — serialized so a checkpoint taken
      *  between the capture tick and the durable drain cannot lose them. */
     captureEvents?: { building: number; buildingDurableId: string; engineer: number; engineerDurableId: string; from: number; to: number; requestId: string; tick: number }[];
+    /** ADR 015: pending wallet-bridge receipts (absent pre-bridge). */
+    bridgeEvents?: { kind: 'debit' | 'credit'; ref: string; slot: number; amount: number; ok: boolean; tick: number }[];
     map: { occupied: string; res: string; resKind: string; concrete: string };
   };
 }
@@ -154,6 +156,7 @@ export function captureGame(game: Game, meta: SnapshotMeta): string {
       pending: [...internals.pending.entries()].sort((a, b) => a[0] - b[0]),
       consents: game.consents.map(c => ({ ...c })),
       captureEvents: game.captureEvents.map(e => ({ ...e })),
+      bridgeEvents: game.bridgeEvents.map(e => ({ ...e })),
       map: { occupied: i32ToB64(game.map.occupied), res: u16ToB64(game.map.res), resKind: bytesToB64(game.map.resKind), concrete: bytesToB64(game.map.concrete) },
     },
   };
@@ -246,6 +249,9 @@ export function restoreGame(json: string, packs: RulePack[]): Game {
   (g as unknown as { departEvents: unknown[] }).departEvents = [];
   (g as unknown as { captureEvents: { building: number; buildingDurableId: string; engineer: number; engineerDurableId: string; from: number; to: number; requestId: string; tick: number }[] }).captureEvents =
     Array.isArray(snap.state.captureEvents) ? snap.state.captureEvents.map(e => ({ ...e })) : [];
+  // ADR 015: undrained bridge receipts survive the checkpoint — losing one
+  // would leave a debited export unpaid. The drain is idempotent.
+  g.bridgeEvents = Array.isArray(snap.state.bridgeEvents) ? snap.state.bridgeEvents.map(e => ({ ...e })) : [];
   g.effects = [];
   g.tick = snap.state.tick;
   g.market = snap.state.market;

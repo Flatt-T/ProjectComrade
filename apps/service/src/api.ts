@@ -40,6 +40,8 @@ import { castVote, proposalPage, withdrawVote } from './votes.js';
 import { mmoDatabaseConfigured, mmoDb, mmoOne } from './mmo/db.js';
 import { resolveIdentity } from './mmo/gateway.js';
 import { enterPersistentWorld } from './mmo/entry.js';
+import { activeBridge, bridgeLimits, finishWalletLink, startWalletLink } from './mmo/bridge/index.js';
+import { unlinkWallet, walletStatus } from './mmo/bridge/store.js';
 import {
   awayReportFor, listNotifications, markNotificationsRead, notificationPrefs,
   pushSubscribe, pushUnsubscribe, setNotificationPref,
@@ -772,6 +774,78 @@ del('/api/mmo/push-subscriptions', async (ctx: Ctx) => {
   if (!endpoint) throw badRequest('endpoint is required');
   await pushUnsubscribe(playerId, endpoint);
   return { subscribed: false };
+});
+
+// ---------------------------------------------------------------------------
+// ADR 015: bring-your-own Stellar wallet. Only public addresses are handled;
+// exports and claims themselves are journaled world actions on /mmo.
+// ---------------------------------------------------------------------------
+
+function requireBridge() {
+  const config = activeBridge();
+  if (!config) throw unavailable('The wallet bridge is not enabled');
+  return config;
+}
+
+get('/api/mmo/wallet', async (ctx: Ctx) => {
+  limit(ctx, 'mmo-wallet', 60, 60_000);
+  const config = requireBridge();
+  const playerId = await requireMmoPlayer(ctx);
+  const status = await walletStatus(playerId);
+  return {
+    ...status,
+    network: config.network,
+    asset: { code: config.assetCode, issuer: config.issuer },
+    limits: bridgeLimits(),
+  };
+});
+
+post('/api/mmo/wallet/challenge', async (ctx: Ctx) => {
+  limit(ctx, 'mmo-wallet-challenge', 10, 60_000);
+  const config = requireBridge();
+  const playerId = await requireMmoPlayer(ctx);
+  const body = await ctx.body() as Record<string, unknown>;
+  const outcome = await startWalletLink(config, playerId, str(body.address, 64));
+  if (!outcome.ok) {
+    throw outcome.reason === 'SCREENED'
+      ? forbidden('That address cannot be linked')
+      : badRequest('Enter a valid Stellar public address (G...)', 'bad-address');
+  }
+  return outcome;
+});
+
+post('/api/mmo/wallet/verify', async (ctx: Ctx) => {
+  limit(ctx, 'mmo-wallet-verify', 10, 60_000);
+  const config = requireBridge();
+  const playerId = await requireMmoPlayer(ctx);
+  const body = await ctx.body() as Record<string, unknown>;
+  const challengeId = str(body.challengeId, 64);
+  const signature = str(body.signature, 200);
+  if (!challengeId || !signature) throw badRequest('challengeId and signature are required');
+  const outcome = await finishWalletLink(config, playerId, challengeId, signature);
+  if (!outcome.ok) {
+    const messages: Record<typeof outcome.reason, string> = {
+      NO_CHALLENGE: 'That link request is no longer valid — start again',
+      CHALLENGE_EXPIRED: 'That link request expired — start again',
+      BAD_SIGNATURE: 'The signature does not match that address',
+      ADDRESS_IN_USE: 'That address is linked to another player',
+      EXPORTS_IN_FLIGHT: 'Wait for your pending exports to finish before changing wallet',
+      SCREENED: 'That address cannot be linked',
+    };
+    throw outcome.reason === 'ADDRESS_IN_USE' || outcome.reason === 'EXPORTS_IN_FLIGHT'
+      ? conflict(messages[outcome.reason], outcome.reason)
+      : badRequest(messages[outcome.reason], outcome.reason);
+  }
+  return { linked: true, address: outcome.link.address, linkedAt: outcome.link.linked_at.toISOString() };
+});
+
+del('/api/mmo/wallet', async (ctx: Ctx) => {
+  limit(ctx, 'mmo-wallet-unlink', 10, 60_000);
+  requireBridge();
+  const playerId = await requireMmoPlayer(ctx);
+  const result = await unlinkWallet(playerId, 'player');
+  if (result === 'EXPORTS_IN_FLIGHT') throw conflict('Wait for your pending exports to finish before unlinking', result);
+  return { linked: false };
 });
 
 get('/api/mmo/away-report', async (ctx: Ctx) => {

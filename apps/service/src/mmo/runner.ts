@@ -42,6 +42,7 @@ import { mmoQuery } from './db.js';
 import { raiseNotification } from './notify.js';
 import { persistentPackRunnable } from './packs.js';
 import { regionFingerprints, type RegionFingerprints } from './fingerprints.js';
+import { applyBridgeReceipt } from './bridge/store.js';
 
 const TICK_MS = 1000 / 15;
 const PACK_LIST = registryPacks();
@@ -561,6 +562,7 @@ export class RegionRunner {
     await this.drainSalvageEvents();
     await this.drainDepartEvents();
     await this.drainCaptureEvents();
+    await this.drainBridgeEvents();
     await this.drainInboundTransfers();
     this.stats.catchUpTicks += this.game!.tick - before;
     if (this.game!.tick !== before) this.opts.log('region-catchup', { from: before, to: this.game!.tick });
@@ -575,6 +577,7 @@ export class RegionRunner {
       await this.drainSalvageEvents();
       await this.drainDepartEvents();
       await this.drainCaptureEvents();
+      await this.drainBridgeEvents();
       await this.drainInboundTransfers();
       if (this.opts.checkpointEveryTicks > 0
         && this.game.tick - this.lastCheckpointTick >= this.opts.checkpointEveryTicks) {
@@ -905,6 +908,7 @@ export class RegionRunner {
         await this.drainSalvageEvents();
         await this.drainDepartEvents();
         await this.drainCaptureEvents();
+        await this.drainBridgeEvents();
         await this.drainInboundTransfers();
         return;
       }
@@ -1209,6 +1213,29 @@ export class RegionRunner {
       .update(`capture|${this.opts.regionId}|${ev.building}|${ev.engineer}|${ev.from}|${ev.to}|${ev.requestId}|${ev.tick}`)
       .digest('hex');
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  }
+
+  /**
+   * ADR 015: record the sim's decisions on wallet-bridge debits and credits.
+   * Unlike the audit drains these receipts carry value — a lost debit receipt
+   * would strand a player's credits without a payout — so they are never
+   * dropped: they stay queued (and serialized in snapshots) until their
+   * fenced transaction commits, and applyBridgeReceipt is guarded on the
+   * pre-receipt state so a replay-regenerated receipt is a no-op.
+   */
+  private async drainBridgeEvents(): Promise<void> {
+    const g = this.game;
+    if (!g || this.epoch === undefined || !g.bridgeEvents.length) return;
+    for (const ev of [...g.bridgeEvents]) {
+      await mmoTransaction(async tx => {
+        await assertRegionFence(tx, {
+          regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch!,
+        });
+        await applyBridgeReceipt(tx, ev);
+      });
+      if (g.bridgeEvents[0] === ev) g.bridgeEvents.shift();
+      this.opts.log('bridge-receipt', { regionId: this.opts.regionId, kind: ev.kind, ref: ev.ref, ok: ev.ok });
+    }
   }
 
   /**
