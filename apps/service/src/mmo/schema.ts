@@ -789,4 +789,16 @@ export const MMO_MIGRATIONS: { version: number; name: string; sql: string }[] = 
     );
     `,
   },
+  {
+    version: 24,
+    name: 'seam combat journal kind',
+    sql: `
+    -- THU-2943: shots fired across a region seam are journaled on the TARGET
+    -- region as one 'seam' event per planning pass, applied by its own runner.
+    alter table region_event drop constraint region_event_event_kind_check;
+    alter table region_event add constraint region_event_event_kind_check
+      check (event_kind in
+        ('command', 'scheduled', 'protection', 'operation', 'transfer', 'accrual', 'world', 'seam'));
+    `,
+  },
 ];

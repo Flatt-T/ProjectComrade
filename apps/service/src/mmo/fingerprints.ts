@@ -87,6 +87,13 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // THU-2943: seam combat adds the system command 'seamHit', issued only by
+    // journaled 'seam' events. Engine-compat against d762…: IDENTICAL on all three.
+    artifact: 'a7583fb757403b4b5f0054dbb27336c0cd36cf68c1e0476698de0e30fca6d255',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

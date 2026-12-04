@@ -36,6 +36,7 @@ import {
   inboundTransfers, preparedTransfers, transitionTransfer, bumpObjectiveProgress,
   MmoStoreError, type ProtectionRow, type RegionRow, type TransferRow,
 } from './store.js';
+import type { SeamShot } from './seam-combat.js';
 import { journalTail } from './commands.js';
 import { pickSpawnCell } from './spawn.js';
 import { mmoQuery } from './db.js';
@@ -273,6 +274,24 @@ export class RegionRunner {
   get isRunning() { return this.running; }
   get isFailed() { return this.failed; }
   get currentGame() { return this.game; }
+
+  /**
+   * THU-2943 seam combat: journal shots fired from across a seam at this
+   * region's entities, under this region's fence. The apply loop resolves and
+   * applies them like any other input, so replay reproduces them exactly.
+   */
+  async journalSeamFire(shots: SeamShot[]): Promise<boolean> {
+    const g = this.game;
+    if (!shots.length || !g || this.epoch === undefined || !this.isRunning || this.isFailed) return false;
+    await mmoTransaction(async tx => {
+      await assertRegionFence(tx, { regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch! });
+      await appendRegionEvent(tx, {
+        regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch!,
+        tick: g.tick, kind: 'seam', payload: { v: 1, shots },
+      });
+    });
+    return true;
+  }
   get authorityEpoch() { return this.epoch; }
   /** Journal position the live sim state represents (for snapshot headers). */
   get appliedSeq(): string { return this.lastAppliedSeq.toString(); }
@@ -843,7 +862,7 @@ export class RegionRunner {
         }
       }
     }
-    const pending = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual'], 1);
+    const pending = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'seam'], 1);
     if (pending.length) return false;
     const due = await mmoOne<{ n: string }>(
       `select count(*)::text as n from scheduled_job
@@ -940,7 +959,7 @@ export class RegionRunner {
     for (;;) {
       // Renew before applying events, which can write through the fence.
       if (this.leaseHeartbeatDue()) await this.renewDuringAdvance();
-      const events = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'transfer'], 64);
+      const events = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'transfer', 'seam'], 64);
       if (!events.length) {
         await this.drainSalvageEvents();
         await this.drainDepartEvents();
@@ -994,7 +1013,7 @@ export class RegionRunner {
    * committed-plan event does not enqueue its effects a second time.
    */
   private async replayCommittedTail(afterSeq: bigint): Promise<void> {
-    const kinds = ['command', 'scheduled', 'accrual', 'transfer'];
+    const kinds = ['command', 'scheduled', 'accrual', 'transfer', 'seam'];
     let cursor = afterSeq;
     // Pre-plan fan-out is fetched lazily once and grouped by journal position.
     let fanout: Map<string, { slot: number; atTick: number; command: Command }[]> | null = null;
@@ -1958,6 +1977,22 @@ export class RegionRunner {
         };
       }
       return { v: 1, result: { accepted: false, reason: 'UNSUPPORTED_ACTION', action: action.t }, intent, simEffects: [] };
+    }
+    if (event.event_kind === 'seam') {
+      // THU-2943: shots fired across a seam at this region's entities. The
+      // simulation re-validates each one when it applies.
+      const shots = Array.isArray((payload as { shots?: unknown }).shots) ? (payload as { shots: unknown[] }).shots : [];
+      const atTick = this.game!.tick + 1;
+      const simEffects: SimEffect[] = [];
+      for (const raw of shots.slice(0, 400)) {
+        const s = raw as Partial<SeamShot> | null;
+        if (!s || !Number.isSafeInteger(s.target) || typeof s.weapon !== 'string' || !Number.isSafeInteger(s.by)
+          || !Number.isSafeInteger(s.rank) || !Number.isSafeInteger(s.fx) || !Number.isSafeInteger(s.fy)) continue;
+        simEffects.push({ t: 'enqueue', slot: -1, atTick, command: {
+          t: 'seamHit', target: s.target!, weapon: s.weapon, by: s.by!, rank: s.rank!, fx: s.fx!, fy: s.fy!,
+        } });
+      }
+      return { v: 1, result: { seamShots: simEffects.length }, simEffects };
     }
     if (event.event_kind === 'scheduled') {
       // Scheduled events are journaled and applied atomically by processDueJobs; an
