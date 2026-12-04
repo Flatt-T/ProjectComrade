@@ -735,4 +735,101 @@ export const MMO_MIGRATIONS: { version: number; name: string; sql: string }[] = 
     alter table notification add column journal_seq bigint;
     `,
   },
+  {
+    version: 21,
+    name: 'stellar wallet bridge',
+    sql: `
+    -- ADR 015: bring-your-own-wallet bridge. Only public addresses are stored —
+    -- never a key. Rows are history: unlinking sets unlinked_at, never deletes.
+    create table wallet_link (
+      link_id       uuid primary key,
+      player_id     uuid not null,
+      address       text not null check (address ~ '^G[A-Z2-7]{55}$'),
+      linked_at     timestamptz not null default clock_timestamp(),
+      unlinked_at   timestamptz,
+      unlink_reason text
+    );
+    create unique index wallet_link_one_per_player on wallet_link (player_id) where unlinked_at is null;
+    create unique index wallet_link_one_per_address on wallet_link (address) where unlinked_at is null;
+    create index wallet_link_address_idx on wallet_link (address, linked_at);
+
+    -- One-time SEP-53 linking challenges; consumed exactly once.
+    create table wallet_challenge (
+      challenge_id uuid primary key,
+      player_id    uuid not null,
+      address      text not null,
+      message      text not null,
+      expires_at   timestamptz not null,
+      consumed_at  timestamptz,
+      created_at   timestamptz not null default clock_timestamp()
+    );
+    create index wallet_challenge_player_idx on wallet_challenge (player_id, created_at);
+
+    -- Game -> chain. The sim debit decides PENDING_DEBIT -> DEBITED|REJECTED;
+    -- the payout worker owns DEBITED -> SUBMITTING -> COMPLETED|PAYOUT_FAILED.
+    create table bridge_export (
+      export_id    uuid primary key,
+      world_id     uuid not null references world(world_id),
+      region_id    uuid not null references region(region_id),
+      player_id    uuid not null,
+      address      text not null,
+      credits      bigint not null check (credits > 0),
+      tokens       bigint not null check (tokens > 0),
+      state        text not null default 'PENDING_DEBIT' check (state in
+        ('PENDING_DEBIT', 'REJECTED', 'DEBITED', 'SUBMITTING', 'COMPLETED', 'PAYOUT_FAILED')),
+      reason       text,
+      tx_hash      text,
+      tx_xdr       text,
+      tx_max_time  bigint,
+      attempts     integer not null default 0,
+      created_at   timestamptz not null default clock_timestamp(),
+      debited_at   timestamptz,
+      completed_at timestamptz,
+      updated_at   timestamptz not null default clock_timestamp()
+    );
+    create index bridge_export_player_idx on bridge_export (player_id, created_at);
+    create index bridge_export_world_idx on bridge_export (world_id, created_at);
+    create index bridge_export_live_idx on bridge_export (state, updated_at)
+      where state in ('PENDING_DEBIT', 'DEBITED', 'SUBMITTING');
+
+    -- Chain -> game (and in-game refunds of failed payouts). Value on a chain
+    -- row is already burned (paid to the issuer) before the row exists.
+    create table bridge_import (
+      import_id        uuid primary key,
+      source           text not null check (source in ('chain', 'refund')),
+      player_id        uuid,
+      from_address     text,
+      tokens           bigint not null check (tokens >= 0),
+      credits          bigint not null check (credits >= 0),
+      -- Exact burned amount for chain rows (1 token = 10^7 stroops); dust included.
+      stroops          bigint check (stroops > 0),
+      tx_hash          text,
+      op_id            text,
+      refund_export_id uuid unique references bridge_export(export_id),
+      state            text not null check (state in ('UNMATCHED', 'CONFIRMED', 'CLAIMING', 'CREDITED')),
+      region_id        uuid references region(region_id),
+      created_at       timestamptz not null default clock_timestamp(),
+      claimed_at       timestamptz,
+      credited_at      timestamptz,
+      check ((source = 'chain') = (op_id is not null and stroops is not null)),
+      check (state = 'UNMATCHED' or (player_id is not null and credits > 0))
+    );
+    create unique index bridge_import_chain_once on bridge_import (op_id) where source = 'chain';
+    create index bridge_import_player_idx on bridge_import (player_id, state);
+
+    -- Worker state: Horizon cursor, pause flag, last reconciliation.
+    create table bridge_state (
+      key        text primary key,
+      value      jsonb not null,
+      updated_at timestamptz not null default clock_timestamp()
+    );
+
+    alter table economy_operation drop constraint if exists economy_operation_kind_check;
+    alter table economy_operation add constraint economy_operation_kind_check check (kind in
+      ('SELL_REFUND', 'PACK', 'UNPACK', 'DEPLOY', 'BARTER', 'SELECT_PROTECTION',
+       'SHIELD_CONSUME', 'NEWCOMER_SPAWN', 'RECOVERY_GRANT', 'RECOVERY_TRANSITION',
+       'SALVAGE_SPAWN', 'SITE_CAPTURE', 'LADDER_AWARD', 'DEFEAT', 'REGION_TRANSFER',
+       'CAPTURE', 'BRIDGE_EXPORT', 'BRIDGE_IMPORT'));
+    `,
+  },
 ];
