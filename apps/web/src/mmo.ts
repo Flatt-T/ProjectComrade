@@ -312,6 +312,9 @@ export class PersistentSession implements Session {
         this.game.enqueue(fx.slot, fx.cmd, fx.atTick);
       }
       this.game.step();
+      // ADR 015: wallet-bridge receipts are the server runner's to drain; a
+      // replica would only accumulate them.
+      if (this.game.bridgeEvents.length) this.game.bridgeEvents.length = 0;
       this.checksumHist.set(this.game.tick, this.game.checksum());
       if (this.checksumHist.size > 8192) {
         const oldest = this.checksumHist.keys().next().value;

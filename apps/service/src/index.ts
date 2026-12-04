@@ -11,6 +11,7 @@ import { databaseConfigured, migrate } from './db.js';
 import { handleApi } from './http.js';
 import { publicFileCandidates } from './static.js';
 import { mmoDatabaseConfigured, mmoMigrate } from './mmo/db.js';
+import { startBridgeWorker } from './mmo/bridge/index.js';
 import { RegionService } from './mmo/regions.js';
 import { MmoGateway } from './mmo/gateway.js';
 // Importing the API module registers every route on the table in http.ts.
@@ -160,6 +161,11 @@ async function startup() {
       mmoGateway!.start();
       mmoService!.start();
       log('mmo-start', { configured: true });
+      // ADR 015: the wallet bridge is opt-in (MMO_STELLAR_BRIDGE=1); a bad
+      // bridge configuration is logged and leaves the bridge off, never the world.
+      try { await startBridgeWorker(log); } catch (error) {
+        log('bridge-start-failed', { message: String(error).slice(0, 300) });
+      }
     } catch (error) {
       // A broken MMO schema must not take classic play down with it.
       log('mmo-migrate-failed', { message: String(error).slice(0, 300) });

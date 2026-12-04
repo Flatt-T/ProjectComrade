@@ -53,12 +53,22 @@ export type Command =
   /** Journaled credit movement between players (PW13 barter settlement). The
    *  durable layer validates balances; the engine clamps at zero defensively. */
   | { t: 'adjustCredits'; slot: number; delta: number }
+  /** Persistent profile only (ADR 015): wallet-bridge export debit. All-or-nothing —
+   *  debits exactly `amount` or nothing — and always queues one receipt on
+   *  `bridgeEvents` so the durable layer learns the sim's decision. */
+  | { t: 'bridgeDebit'; slot: number; amount: number; ref: string }
+  /** Persistent profile only (ADR 015): wallet-bridge import credit. Never counts
+   *  as harvested, so imported value cannot open the outbound harvest gate. */
+  | { t: 'bridgeCredit'; slot: number; amount: number; ref: string }
   /** Persistent profile only (PW34): journaled allied-capture consent grant.
    *  Mirrors a durable owner decision into the sim; idempotent on requestId. */
   | { t: 'consentGrant'; requestId: string; engineer: number; building: number; owner: number; requester: number; ownerGen: number }
   /** Persistent profile only (PW18): units walk to the region edge and depart
    *  into the cross-region transfer pipeline. */
   | { t: 'depart'; ids: number[] };
+
+/** ADR 015: one wallet-bridge receipt — the sim's decision on a journaled debit/credit. */
+export interface BridgeEvent { kind: 'debit' | 'credit'; ref: string; slot: number; amount: number; ok: boolean; tick: number }
 
 export interface PlayerSetup {
   name: string; faction: string; ai: boolean; team?: number; level?: AILevel; ally?: number; autoRepair?: boolean;
@@ -676,6 +686,11 @@ export class Game {
    *  slots captured when the durable owner accepted — any later change of
    *  hands, alliance or life invalidates it at the execution recheck. */
   consents: { requestId: string; engineer: number; building: number; owner: number; requester: number; ownerGen: number; used: boolean }[] = [];
+  /** ADR 015: wallet-bridge receipts — one per bridgeDebit/bridgeCredit, carrying
+   *  the sim's authoritative outcome. Drained by the region runner; serialized
+   *  in snapshots so a checkpoint between the tick and the drain cannot lose a
+   *  debit (which would strand a player's credits without a payout). */
+  bridgeEvents: BridgeEvent[] = [];
   /** Highest tech level buildable in this match (the lobby setting mapped to 1..10). */
   readonly techCap: number;
   readonly doctrine: Doctrine;
@@ -934,6 +949,18 @@ export class Game {
     if (cmd.t === 'leave') { const p = this.players[cmd.slot]; if (this.persistent && p) p.connected = false; return; }
     if (cmd.t === 'adjustCredits') {
       if (this.persistent) { const p = this.players[cmd.slot]; if (p) p.credits = Math.max(0, p.credits + cmd.delta); }
+      return;
+    }
+    if (cmd.t === 'bridgeDebit' || cmd.t === 'bridgeCredit') {
+      if (!this.persistent) return;
+      const p = this.players[cmd.slot];
+      const amount = Number.isSafeInteger(cmd.amount) && cmd.amount > 0 ? cmd.amount : 0;
+      let ok = false;
+      if (p && amount > 0) {
+        if (cmd.t === 'bridgeCredit') { p.credits += amount; ok = true; }
+        else if (p.credits >= amount) { p.credits -= amount; ok = true; }
+      }
+      this.bridgeEvents.push({ kind: cmd.t === 'bridgeDebit' ? 'debit' : 'credit', ref: cmd.ref, slot: cmd.slot, amount, ok, tick: this.tick });
       return;
     }
     if (cmd.t === 'transfer') { if (this.persistent) this.transferOwner(cmd.ids, cmd.to, slot); return; }
