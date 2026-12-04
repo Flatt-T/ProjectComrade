@@ -14,6 +14,7 @@ Persistent regions pin the compiled engine artifact in their content fingerprint
 
 | Candidate artifact | Reference | Result |
 | --- | --- | --- |
+| `a7583fb75740…` (seam combat: `seamHit` system command) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |
 | `5d721d325fcd…` (2D land-beyond view, presentation only) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |
 | `f8532fc8698b…` (seamless terrain: shared world field) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |
 | `667e04b36b0d…` (seamless hand-over: `depart` exit cell) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |

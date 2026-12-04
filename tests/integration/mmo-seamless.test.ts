@@ -15,6 +15,7 @@ import { createWorldHandler } from '../../apps/service/src/mmo/world.js';
 import { seedFixtureWorld, type FixtureWorld } from '../../apps/service/src/mmo/fixture.js';
 import { ensureWorldLayout, neighbourRegion, placeNewRegion, spiralCell, tileOf } from '../../apps/service/src/mmo/layout.js';
 import { BORDER_BAND, BORDER_SIGHT, borderView } from '../../apps/service/src/mmo/border-view.js';
+import { planSeamFire } from '../../apps/service/src/mmo/seam-combat.js';
 import { PACKS, LEPTONS, passable } from '../../packages/fusion/src/index.js';
 import { PERSISTENT_RULES_V1, MMO_PROTOCOL, mmoEntityId, type MmoCommandMessage, type MmoWorldAction } from '../../packages/contracts/src/index.js';
 
@@ -81,6 +82,8 @@ describeDb('seamless world hand-over (THU-2943, real PostgreSQL + two runners)',
     const mk = (regionId: string) => new RegionRunner({
       regionId, workerId: fx.workerId, leaseMs: 60_000, tickMs: 5, pollMs: 20,
       worldHandler: createWorldHandler(PERSISTENT_RULES_V1), log: () => undefined,
+      // Both regions are watched, as the seam hold keeps them in service.
+      liveSubscribers: () => true,
     });
     a = mk(fx.regionId); b = mk(destId);
     await a.start(); await b.start();
@@ -182,4 +185,33 @@ describeDb('seamless world hand-over (THU-2943, real PostgreSQL + two runners)',
     // Nothing from beyond the band is included.
     expect(seen.every(u => u.x - ga.map.w <= BORDER_BAND + 1)).toBe(true);
   });
+
+  it('fights across the seam: shots are journaled and applied by the target region only', async () => {
+    const live = (r: RegionRunner) => ({ game: r.currentGame!, slotFor: (pid: string) => r.slotForPlayer(pid) ?? undefined });
+    const ga = a.currentGame!, gb = b.currentGame!;
+    const p0 = fx.players[0].playerId, p1 = fx.players[1].playerId;
+    for (const g of [ga, gb]) for (const p of g.players) p.newcomerProtected = false;
+    // p1's tank at A's east edge; p0's tank just inside B's west edge, same row.
+    let ca = -1, cb = -1;
+    for (let y = 6; y < Math.min(ga.map.h, gb.map.h) - 6 && cb < 0; y++) {
+      const i = y * ga.map.w + ga.map.w - 1, j = y * gb.map.w;
+      if (passable(ga.pack, ga.map, i, 'vehicle') && !ga.map.occupied[i] && !ga.unitInCell(i)
+        && passable(gb.pack, gb.map, j, 'vehicle') && !gb.map.occupied[j] && !gb.unitInCell(j)) { ca = i; cb = j; }
+    }
+    expect(cb).toBeGreaterThanOrEqual(0);
+    ga.spawnUnit('mediumtank', a.slotForPlayer(p1)!, ca);
+    const target = gb.spawnUnit('mediumtank', b.slotForPlayer(p0)!, cb);
+    const shots = planSeamFire(live(b), live(a), 'west', new Map());
+    const mine = shots.filter(s => s.target === target.id);
+    expect(mine.length).toBeGreaterThanOrEqual(1);
+    const hp = target.hp;
+    expect(await b.journalSeamFire(shots)).toBe(true);
+    await waitFor(() => target.hp < hp, 20_000);
+    const ev = await mmoOne<{ applied_at: Date | null; resolved: { simEffects: { command: { t: string; target: number } }[] } }>(
+      `select applied_at, resolved from region_event where region_id = $1 and event_kind = 'seam' order by event_seq desc limit 1`, [destId]);
+    expect(ev!.applied_at).not.toBeNull();
+    expect(ev!.resolved.simEffects.some(fx => fx.command.t === 'seamHit' && fx.command.target === target.id)).toBe(true);
+    // Nothing was journaled on the shooter's region: it never writes to the target.
+    expect(await mmoOne(`select 1 from region_event where region_id = $1 and event_kind = 'seam'`, [fx.regionId])).toBeUndefined();
+  }, 60_000);
 });

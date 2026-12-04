@@ -6,6 +6,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mmoOne, mmoQuery } from './db.js';
 import { getRegion, getSettlement, joinWorld, createPlayer, protectionRegionsForPlayer, recordSignupSignal, MmoStoreError, type RegionRow } from './store.js';
 import { RegionRunner, type RegionRunnerOptions } from './runner.js';
+import { neighbours } from './border-view.js';
+import { armedAtEdge, planSeamFire } from './seam-combat.js';
+import type { Edge } from './layout.js';
 import { createWorldHandler, pokeProtectionEval, pokeRecoveryEval } from './world.js';
 import { authEnabled, mmoGuestPolicy } from '../config.js';
 import { PERSISTENT_RULES_V1, MMO_PROTOCOL, MMO_RULESET_VERSION, type MmoSnapshotHeader } from '@comrade/contracts';
@@ -43,6 +46,10 @@ interface RunnerEntry {
 const MAX_RESTARTS = 5;
 const RESTART_BACKOFF_MS = 5_000;
 const WAKE_POLL_MS = 5_000;
+/** THU-2943 seam combat: planning cadence, and how long a seam fight holds both regions awake. */
+const SEAM_PASS_MS = 1_000;
+const SEAM_HOLD_MS = 30_000;
+const SEAM_EDGES: Edge[] = ['north', 'south', 'east', 'west'];
 
 export class RegionService {
   private entries = new Map<string, RunnerEntry>();
@@ -57,6 +64,12 @@ export class RegionService {
   private readonly log: (event: string, data?: Record<string, unknown>) => void;
   private readonly wakePollMs: number;
   private wakeTimer?: ReturnType<typeof setInterval>;
+  private seamTimer?: ReturnType<typeof setInterval>;
+  private seamBusy = false;
+  /** Shooter rate-of-fire memory per "shooterRegion>targetRegion" pair. */
+  private seamLastFire = new Map<string, Map<number, number>>();
+  /** Regions held awake by a seam engagement, until this time (ms). */
+  private seamHold = new Map<string, number>();
   /** PW22 metrics: hibernation/wake accounting for capacity reporting. */
   readonly metrics = {
     wakes: 0,
@@ -111,7 +124,7 @@ export class RegionService {
       // service log — without this they default to a no-op and start failures
       // are undiagnosable.
       log: this.opts.log ?? this.log,
-      liveSubscribers: this.opts.liveSubscribers ?? (rid => this.hasSubscribers(rid)),
+      liveSubscribers: this.opts.liveSubscribers ?? (rid => this.hasSubscribers(rid) || this.seamHeld(rid)),
       worldHandler: this.opts.worldHandler ?? createWorldHandler(this.opts.rules ?? PERSISTENT_RULES_V1),
     });
     const entry: RunnerEntry = { runner, workerId, startedAt: Date.now(), restarts: existing?.restarts ?? 0, nextRestartAt: 0 };
@@ -212,6 +225,54 @@ export class RegionService {
     return r && game ? { game, slotFor: (playerId: string) => r.slotForPlayer(playerId) ?? undefined } : undefined;
   }
 
+  private seamHeld(regionId: string): boolean {
+    return (this.seamHold.get(regionId) ?? 0) > Date.now();
+  }
+
+  /**
+   * THU-2943 seam combat pass. For every live region and each live neighbour
+   * across a seam, plan the shots the neighbour's units fire at this region's
+   * units and journal them on THIS region, the only authority over its own
+   * entities. While a watched region has armed units at a seam, the region
+   * across it is woken and held awake so the fight is two-sided.
+   */
+  async seamCombatPass(): Promise<number> {
+    let total = 0;
+    const holdUntil = Date.now() + SEAM_HOLD_MS;
+    for (const [regionId, entry] of [...this.entries]) {
+      const runner = entry.runner;
+      if (!runner.currentGame || !runner.isRunning || runner.isFailed) continue;
+      const byEdge = await neighbours(regionId);
+      for (const edge of SEAM_EDGES) {
+        const nId = byEdge[edge];
+        if (!nId) continue;
+        const here = this.liveRegion(regionId);
+        if (!here) break;
+        if (this.hasSubscribers(regionId) && armedAtEdge(here.game, edge)) {
+          this.seamHold.set(nId, holdUntil);
+          if (!this.liveRegion(nId)) { void this.ensure(nId).catch(() => undefined); continue; }
+        }
+        const there = this.liveRegion(nId);
+        if (!there) continue;
+        const key = `${nId}>${regionId}`;
+        let memory = this.seamLastFire.get(key);
+        if (!memory) { memory = new Map(); this.seamLastFire.set(key, memory); }
+        const shots = planSeamFire(here, there, edge, memory);
+        if (!shots.length) continue;
+        try {
+          if (await runner.journalSeamFire(shots)) {
+            total += shots.length;
+            this.seamHold.set(regionId, holdUntil);
+            this.seamHold.set(nId, holdUntil);
+          }
+        } catch (error) {
+          this.log('seam-fire-error', { regionId, neighbour: nId, error: String(error).slice(0, 300) });
+        }
+      }
+    }
+    return total;
+  }
+
   /** The player's current sim slot in a live region (settlement can follow subscribe). */
   liveSlotFor(regionId: string, playerId: string): number | null {
     return this.entries.get(regionId)?.runner.slotForPlayer(playerId) ?? null;
@@ -245,11 +306,19 @@ export class RegionService {
         .catch(() => undefined);
     }, this.wakePollMs);
     this.wakeTimer.unref?.();
+    this.seamTimer = setInterval(() => {
+      if (this.seamBusy) return;
+      this.seamBusy = true;
+      void this.seamCombatPass().catch(() => undefined).finally(() => { this.seamBusy = false; });
+    }, SEAM_PASS_MS);
+    this.seamTimer.unref?.();
   }
 
   stop(): void {
     if (this.wakeTimer) clearInterval(this.wakeTimer);
     this.wakeTimer = undefined;
+    if (this.seamTimer) clearInterval(this.seamTimer);
+    this.seamTimer = undefined;
   }
 
   /** Find or provision the durable player row for an authenticated identity. */

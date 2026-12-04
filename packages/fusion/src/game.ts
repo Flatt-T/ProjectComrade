@@ -62,7 +62,13 @@ export type Command =
   /** Persistent profile only (PW18): units walk to the region edge and depart
    *  into the cross-region transfer pipeline. */
   /** `cell`: seamless world — leave through this exact edge cell (THU-2943). */
-  | { t: 'depart'; ids: number[]; cell?: number };
+  | { t: 'depart'; ids: number[]; cell?: number }
+  /** Persistent profile only (THU-2943 seam combat): one shot fired from just
+   *  across a region seam at an entity of this region. The target's region is
+   *  the only authority that applies it; fx/fy is the shooter's position in
+   *  this region's leptons (outside the map), `by` the shooter's slot here or
+   *  -1, `rank` its veterancy rank. Re-validated deterministically on apply. */
+  | { t: 'seamHit'; target: number; weapon: string; by: number; rank: number; fx: number; fy: number };
 
 export interface PlayerSetup {
   name: string; faction: string; ai: boolean; team?: number; level?: AILevel; ally?: number; autoRepair?: boolean;
@@ -1010,6 +1016,8 @@ export class Game {
       }
       return;
     }
+    // THU-2943: a shot from across a region seam is a system input, not a player order.
+    if (cmd.t === 'seamHit') { if (this.persistent) this.seamHit(cmd); return; }
     const player = this.players[slot];
     if (!player || player.defeated || !player.connected) return;
     // F3D rule 7: a support-lost entity is fenced — no command touches it until it is placed.
@@ -2948,6 +2956,31 @@ export class Game {
       }
       for (const worm of this.worms) if (!worm.hidden && dist(x, y, worm.x, worm.y) < w.splash) worm.hp -= w.damage;
     }
+  }
+
+  /** THU-2943: apply a cross-seam shot (see Command 'seamHit'). */
+  private seamHit(cmd: { target: number; weapon: string; by: number; rank: number; fx: number; fy: number }) {
+    const e = this.entities.get(cmd.target);
+    const w = this.pack.weapons[cmd.weapon];
+    if (!e || !w || e.hp <= 0 || e.carriedBy || e.owner < 0 || w.converts || w.suicide) return;
+    if (!weaponCanTarget(w, this.targetKind(e))) return;
+    if (e.kind === 'structure' && this.structDef(e).site) return;
+    if (cmd.by === e.owner || (cmd.by >= 0 && !this.isEnemy(cmd.by, e.owner))) return;
+    // The target may have moved since the shot was planned: out of reach is a miss.
+    if (this.distTo(cmd.fx, cmd.fy, e) > w.range + LEPTONS) return;
+    // An active compound shield admits no fire from across a seam.
+    if (this.mmo?.shieldRadiusCells
+      && this.shieldCompounds().some(c => c.owner !== cmd.by && this.pointInCompound(e.x, e.y, c))) return;
+    const vs = this.pack.warheads[w.warhead]?.vs[this.armorOf(e)] ?? 100;
+    let amount = Math.floor((w.damage * vs * (w.burst ?? 1)) / 100);
+    const vet = this.pack.veterancy;
+    if (vet) {
+      const rank = Math.max(0, Math.min(3, Math.floor(cmd.rank) || 0));
+      if (rank) amount = Math.floor((amount * (100 + vet.firepower * rank)) / 100);
+      if (e.rank) amount = Math.floor((amount * 100) / (100 + vet.armour * e.rank));
+    }
+    this.effect('hit', e.x, e.y, 0, 0, 6);
+    if (amount > 0) this.damage(e, amount, cmd.by >= 0 && this.players[cmd.by] ? cmd.by : -1, 0);
   }
 
   private hit(e: Entity, w: WeaponDef, owner: number, percent: number, source = 0) {

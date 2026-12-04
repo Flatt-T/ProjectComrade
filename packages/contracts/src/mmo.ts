@@ -1021,6 +1021,7 @@ export const MMO_EVENT_KINDS = [
   'transfer',           // cross-region handoff stage
   'accrual',            // quiescent-interval arithmetic advance applied at wake (PW22)
   'world',              // world-level fact (site capture, salvage, ladder, objective)
+  'seam',               // shots fired across a region seam, applied by the target region (THU-2943)
 ] as const;
 export type MmoEventKind = (typeof MMO_EVENT_KINDS)[number];
 

@@ -23,7 +23,7 @@ export interface BorderUnit {
 interface LiveRegion { game: Game; slotFor(playerId: string): number | undefined }
 
 const neighbourCache = new Map<string, { at: number; byEdge: Partial<Record<Edge, string | null>> }>();
-async function neighbours(regionId: string): Promise<Partial<Record<Edge, string | null>>> {
+export async function neighbours(regionId: string): Promise<Partial<Record<Edge, string | null>>> {
   const hit = neighbourCache.get(regionId);
   if (hit && Date.now() - hit.at < 30_000) return hit.byEdge;
   const byEdge: Partial<Record<Edge, string | null>> = {};
