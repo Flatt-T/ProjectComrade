@@ -5,6 +5,7 @@
 //   /f3d.html?pack=<fusion id>&seed=7&players=4&speed=300&viewer=-1
 import { FUSIONS, Game, LocalSession, PACKS, WORLDGEN_DEFAULT, worldgenSpecFor } from '../../../packages/fusion/src/index';
 import { FusionRenderer3D } from '../../../packages/fusion-renderer-3d/src/renderer';
+import { structureArchetype, unitArchetype } from '../../../packages/fusion-renderer-3d/src/models';
 import { FusionRenderer } from '../../../packages/fusion/src/render';
 
 const q = new URLSearchParams(location.search);
@@ -41,6 +42,48 @@ const session = new LocalSession(game, 0, speed);
 const start = game.mapPreset.starts[Math.max(0, viewer)] ?? game.mapPreset.starts[0];
 renderer.centerOn(start.x, start.y);
 
+// ?gallery=1: one of every unit and structure archetype in the pack, laid out
+// around the first start for model review (some damaged, to show smoke and fire).
+if (q.get('gallery') === '1' && renderer instanceof FusionRenderer3D) {
+  const { w, h } = game.map;
+  const free = (cx: number, cy: number, fw = 1, fh = 1, water = false) => {
+    for (let r = 0; r < 30; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const x = cx + dx, y = cy + dy;
+      if (x < 1 || y < 1 || x + fw >= w - 1 || y + fh >= h - 1) continue;
+      let ok = true;
+      for (let j = 0; j < fh && ok; j++) for (let i = 0; i < fw && ok; i++) {
+        const k = (y + j) * w + x + i, t = game.pack.terrains[game.map.terrain[k]];
+        ok = !game.map.occupied[k] && !game.unitInCell(k) && (water ? !!t.water : !t.water && t.vehicle);
+      }
+      if (ok) return { x, y };
+    }
+    return null;
+  };
+  const seenU = new Set<string>(), seenS = new Set<string>();
+  let n = 0;
+  for (const u of Object.values(game.pack.units)) {
+    const a = unitArchetype(game, u.id);
+    if (seenU.has(a)) continue;
+    seenU.add(a);
+    const spot = free(start.x - 8 + (n % 6) * 3, start.y + 6 + Math.floor(n / 6) * 3, 1, 1, u.kind === 'naval');
+    if (!spot) continue;
+    const e = game.spawnUnit(u.id, n % 2, spot.y * w + spot.x);
+    if (e && n % 5 === 3) e.hp = Math.floor(e.maxHp * 0.2);
+    n++;
+  }
+  n = 0;
+  for (const s of Object.values(game.pack.structures)) {
+    const a = structureArchetype(game, s.id);
+    if (seenS.has(a)) continue;
+    seenS.add(a);
+    const spot = free(start.x - 14 + (n % 5) * 5, start.y - 14 + Math.floor(n / 5) * 5, s.w, s.h, !!s.onWater);
+    if (!spot) continue;
+    const e = game.spawnStructure(s.id, n % 2, spot.x, spot.y);
+    if (e && n % 4 === 2) e.hp = Math.floor(e.maxHp * 0.3);
+    n++;
+  }
+}
+
 const resize = () => { canvas.width = stage.clientWidth; canvas.height = stage.clientHeight; renderer.clampCamera(); };
 resize();
 new ResizeObserver(resize).observe(stage);
@@ -75,7 +118,7 @@ function loop(now: number) {
       + `tick ${game.tick} · entities shown ${units} · checksum ${game.checksum()}\n`
       + `draw CPU ms p50 ${pct(0.5).toFixed(2)} p95 ${pct(0.95).toFixed(2)} p99 ${pct(0.99).toFixed(2)}\n`
       + `GPU calls ${st.calls} · tris ${st.triangles} · geos ${st.geometries} · tex ${st.textures}\n`
-      + `drag pan · wheel zoom · [ ] rotate · backslash north`;
+      + `drag pan · wheel zoom · [ ] rotate · PgUp/PgDn tilt · backslash north`;
   }
   requestAnimationFrame(loop);
 }
