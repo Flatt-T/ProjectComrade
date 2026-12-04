@@ -17,9 +17,32 @@ export function preferredView(): ViewMode {
   try {
     const q = new URLSearchParams(location.search).get('view');
     if (q === '3d' || q === '2d') return q;
-    // 3D is the default; a player who switched to 2D keeps their choice.
-    return localStorage.getItem(KEY) === '2d' ? '2d' : '3d';
-  } catch { return '3d'; }
+    // A player's own choice wins; otherwise 3D wherever the GPU can carry it.
+    const saved = localStorage.getItem(KEY);
+    if (saved === '2d' || saved === '3d') return saved;
+  } catch { /* private mode */ }
+  return hardwareWebgl() ? '3d' : '2d';
+}
+
+let hardware: boolean | undefined;
+/**
+ * True when WebGL2 runs on a real GPU. Software rasterisers (SwiftShader,
+ * llvmpipe) can draw the 3D view but too slowly to play on, so those start in
+ * 2D; the player can still switch.
+ */
+export function hardwareWebgl(): boolean {
+  if (hardware !== undefined) return hardware;
+  hardware = false;
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+    if (gl) {
+      const info = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+      hardware = !/swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch { hardware = false; }
+  return hardware;
 }
 
 export function savePreferredView(mode: ViewMode) {
