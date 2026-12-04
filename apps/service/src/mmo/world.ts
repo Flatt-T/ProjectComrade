@@ -360,6 +360,38 @@ export function createWorldHandler(rules: MmoRulesProfile = PERSISTENT_RULES_V1)
             sim: slot === undefined ? [] : [{ slot, command: { t: 'setAutoRepair', slot, on: action.on } }],
           };
         }
+        case 'setCrossing': {
+          // THU-2944: border crossing rights are granted to a named player in
+          // this region; the sim keeps the grant with the granting player.
+          const slot = ctx.slotOf(ctx.playerId), to = ctx.slotOf(action.playerId);
+          if (slot === undefined) return { result: { accepted: false, reason: 'NOT_IN_REGION' } };
+          if (to === undefined || to === slot) return { result: { accepted: false, reason: 'NO_PLAYER' } };
+          return {
+            result: { accepted: true, on: action.on },
+            sim: [{ slot, command: { t: 'setCrossing', slot, to, on: action.on } }],
+          };
+        }
+        case 'allianceTrade': {
+          // THU-2944: credits move only between members of the same alliance;
+          // the sim then requires the alliance to hold land and the funds.
+          const slot = ctx.slotOf(ctx.playerId), to = ctx.slotOf(action.playerId);
+          if (slot === undefined) return { result: { accepted: false, reason: 'NOT_IN_REGION' } };
+          if (to === undefined || to === slot) return { result: { accepted: false, reason: 'NO_PLAYER' } };
+          const { rows: reg } = await tx.query<{ world_id: string }>(
+            'select world_id from region where region_id = $1', [ctx.regionId]);
+          const mine = reg[0] ? await allianceForPlayer(reg[0].world_id, ctx.playerId) : undefined;
+          const theirs = reg[0] ? await allianceForPlayer(reg[0].world_id, action.playerId) : undefined;
+          if (!mine || !theirs || mine.alliance.alliance_id !== theirs.alliance.alliance_id) {
+            return { result: { accepted: false, reason: 'NOT_ALLIED' } };
+          }
+          const g = ctx.game?.();
+          if (g && g.claimedCells(slot) <= 0) return { result: { accepted: false, reason: 'NO_TERRITORY' } };
+          if (g && (g.players[slot]?.credits ?? 0) < action.amount) return { result: { accepted: false, reason: 'INSUFFICIENT_CREDITS' } };
+          return {
+            result: { accepted: true, amount: action.amount },
+            sim: [{ slot, command: { t: 'tradeCredits', slot, to, amount: action.amount } }],
+          };
+        }
         case 'selectShield': {
           // PW10: explicit owner selection only — nothing activates here. The
           // armed record waits for the offline transition the region's

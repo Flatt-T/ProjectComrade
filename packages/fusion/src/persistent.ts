@@ -103,6 +103,8 @@ export interface GameSnapshotV1 {
      *  between the capture tick and the durable drain cannot lose them. */
     captureEvents?: { building: number; buildingDurableId: string; engineer: number; engineerDurableId: string; from: number; to: number; requestId: string; tick: number }[];
     map: { occupied: string; res: string; resKind: string; concrete: string };
+    /** THU-2944: claimed territory per cell (absent before the economy). */
+    territory?: string;
   };
 }
 
@@ -155,6 +157,8 @@ export function captureGame(game: Game, meta: SnapshotMeta): string {
       pending: [...internals.pending.entries()].sort((a, b) => a[0] - b[0]),
       consents: game.consents.map(c => ({ ...c })),
       captureEvents: game.captureEvents.map(e => ({ ...e })),
+      // THU-2944: claimed territory as of its last recompute (absent before the economy).
+      ...(game.territory ? { territory: i32ToB64(game.territory) } : {}),
       ...(game.bridges.length ? {
         bridges: game.bridges.map(b => ({ ...b, spans: [...b.spans], job: b.job && { ...b.job, targets: [...b.job.targets] } })),
         refuges: game.refuges.map(r => ({ ...r })), supportLoss: game.supportLoss.map(s => ({ ...s })),
@@ -282,6 +286,7 @@ export function restoreGame(json: string, packs: RulePack[]): Game {
     ...c, ownerGen: typeof c.ownerGen === 'number' ? c.ownerGen : -1,
   })) : [];
   g.mmo = g.persistent ? snap.setup.mmo : undefined;
+  game.territory = typeof snap.state.territory === 'string' ? b64ToI32(snap.state.territory) : null;
   g.worldgenSpec = snap.setup.worldgen;
   g.hooks = {};
   return game;

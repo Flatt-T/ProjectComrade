@@ -11,7 +11,7 @@ import * as database from '../../apps/service/src/mmo/db.js';
 import {
   closeMmoDatabase, mmoOne, mmoQuery, mmoTransaction, resetMmoDatabase,
 } from '../../apps/service/src/mmo/db.js';
-import { mmoEntityId, MMO_PROTOCOL, type MmoCommandMessage } from '../../packages/contracts/src/index.js';
+import { mmoEntityId, MMO_PROTOCOL, PERSISTENT_RULES_V1, type MmoCommandMessage } from '../../packages/contracts/src/index.js';
 import { PACKS } from '../../packages/fusion/src/index';
 import { submitCommand } from '../../apps/service/src/mmo/commands.js';
 import {
@@ -150,9 +150,9 @@ async function pinIdenticalSim(fx: FixtureWorld) {
     })]);
 }
 
-function mkRunner(fx: FixtureWorld, workerId: string) {
+function mkRunner(fx: FixtureWorld, workerId: string, rules?: typeof PERSISTENT_RULES_V1) {
   return new RegionRunner({
-    regionId: fx.regionId, workerId, leaseMs: 300_000,
+    regionId: fx.regionId, workerId, leaseMs: 300_000, rules,
     tickMs: TICK_MS, pollMs: POLL_MS,
     quiescence: { enabled: false }, // deterministic: no mid-test hibernation
   });
@@ -561,7 +561,8 @@ describeDb('mmo snapshot tail replay (PW30, real PostgreSQL + real Fusion sim)',
       await markRegionEventApplied(tx, { regionId: fx.regionId, eventSeq: event.eventSeq, result: { accepted } });
       return event;
     });
-    const runner = mkRunner(fx, fx.workerId);
+    // THU-2944: no economy adoption, so the replayed legacy order is the last applied event.
+    const runner = mkRunner(fx, fx.workerId, { ...PERSISTENT_RULES_V1, economy: undefined });
     const before = await journalTail(fx);
     try {
       if (accepted) {

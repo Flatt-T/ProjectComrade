@@ -5,7 +5,7 @@
 // triggers a fresh snapshot — the client never predicts its own state.
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Entity, Game, PACKS, QueueKind, WORLD_PACK_ID, registryPacks, restoreGame,
+  Entity, Game, PACKS, QueueKind, WORLD_PACK_ID, claimIncome, registryPacks, restoreGame, type SectDoctrine,
 } from '../../../packages/fusion/src/index';
 import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
 import { BRIDGE_V1, bridgeQuote } from '../../../packages/fusion/src/bridges';
@@ -53,6 +53,26 @@ interface UiState {
   status: string; connected: boolean; slot: number;
   supers: { id: number; name: string; frac: number; ready: boolean }[];
   recovering: boolean;
+  /** THU-2944: this player's sect doctrine and their group's claimed land (absent: economy off). */
+  economy?: {
+    doctrine: SectDoctrine | null;
+    claimCells: number; groupIncome: number; allied: boolean;
+    /** Others in this region: who may cross my land. */
+    neighbours: { slot: number; pid?: string; name: string; granted: boolean; allied: boolean }[];
+  };
+}
+
+/** THU-2944: plain-language summary of a sect doctrine. */
+function doctrineLines(d: SectDoctrine): string[] {
+  const out: string[] = [];
+  if (d.costDiscount) out.push(`Units cost ${d.costDiscount}% less`);
+  if (d.buildSpeed) out.push(`Units train ${d.buildSpeed}% faster`);
+  if (d.moveSpeed) out.push(`Units move ${d.moveSpeed}% faster`);
+  if (d.sightCells) out.push(`+${d.sightCells} sight`);
+  if (d.fieldRepair) out.push(`Field repair ${d.fieldRepair}%/min`);
+  if (d.veterancy) out.push(`Veterancy +${d.veterancy}%`);
+  if (d.upkeepSurcharge) out.push(`Army upkeep +${d.upkeepSurcharge}%`);
+  return out;
 }
 
 export default function PersistentWorld({ regionId, settled = true, onExit }: { regionId: string; settled?: boolean; onExit: () => void }) {
@@ -120,6 +140,8 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
   const [alliance, setAlliance] = useState<MmoAllianceResponse | null>(null);
   const [showPlayers, setShowPlayers] = useState(false);
   const [showAlliance, setShowAlliance] = useState(false);
+  const [showLand, setShowLand] = useState(false);
+  const [tradeAmount, setTradeAmount] = useState(500);
   const [showTransfer, setShowTransfer] = useState(false);
   const [barterTo, setBarterTo] = useState('');
   const [barterGive, setBarterGive] = useState('credits');
@@ -388,6 +410,16 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
               selection: first ? { name: (fd?.name ?? first.type) + (first.kind === 'unit' ? RANKS[first.rank] ?? '' : ''), hp: first.hp, max: first.maxHp, count: sel.length, own: first.owner === r.session.slot, structure: first.kind === 'structure', id: first.id, packed: !!first.packedType, packable } : null,
               status: conn.connected ? '' : 'Reconnecting…', connected: conn.connected, slot: r.session.slot, supers,
               recovering: me.recovering === true,
+              economy: g.mmo?.economy ? {
+                doctrine: g.mmo.economy.doctrines ? g.sectDoctrine(me.slot) : null,
+                claimCells: g.claimedCells(me.slot),
+                groupIncome: g.mmo.economy.territory ? claimIncome(g.claimedCells(me.slot), g.mmo.economy.territory) : 0,
+                allied: me.ally >= 0,
+                neighbours: g.players.filter(p => p.slot !== me.slot && !p.defeated).map(p => ({
+                  slot: p.slot, pid: p.pid, name: p.name, granted: !!me.crossing?.includes(p.slot),
+                  allied: me.ally >= 0 && p.ally === me.ally,
+                })),
+              } : undefined,
             });
           }
         }
@@ -983,6 +1015,9 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         <button className="notify-bell" onClick={() => setShowPlayers(v => !v)} title="Players & barter">
           {'\u{1F465}'}
         </button>
+        {ui?.economy && <button className="notify-bell" onClick={() => setShowLand(v => !v)} title="Sect doctrine and territory">
+          {'\u{1F3F0}'}{ui.economy.claimCells ? ' •' : ''}
+        </button>}
         <button className="notify-bell" onClick={() => setShowAlliance(v => !v)} title="Alliance">
           {'\u2691'}{alliance?.invites.length ? ' •' : ''}
         </button>
@@ -1188,6 +1223,14 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
                   <span className="notes-prefs">
                     <button onClick={() => allianceCommand({ t: 'allianceKick', playerId: m.playerId })}>Kick</button>
                   </span>}
+                {m.playerId !== players?.self && ui?.economy && ui.economy.neighbours.some(n => n.pid === m.playerId) &&
+                  <span className="notes-prefs">
+                    <button disabled={!ui.economy.claimCells || ui.credits < tradeAmount}
+                      title={ui.economy.claimCells ? 'Send credits to this ally' : 'Only an alliance that holds land may trade'}
+                      onClick={() => allianceCommand({ t: 'allianceTrade', playerId: m.playerId, amount: tradeAmount })}>
+                      Send {tradeAmount}
+                    </button>
+                  </span>}
               </div>
             ))}
             {alliance.alliance!.role !== 'member' && (
@@ -1205,6 +1248,12 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
                 </span>
               </div>
             )}
+            {ui?.economy && <div className="note">
+              <span>Trade amount{' '}
+                <input type="number" min={1} step={100} value={tradeAmount} style={{ width: 80 }}
+                  onChange={ev => setTradeAmount(Math.max(1, Math.floor(Number(ev.target.value) || 1)))} />
+              </span>
+            </div>}
             <div className="note">
               <span className="notes-prefs">
                 <button onClick={() => allianceCommand({ t: 'allianceLeave' })}>Leave alliance</button>
@@ -1214,6 +1263,33 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
             </div>
           </>
         )}
+      </div>}
+      {showLand && ui?.economy && <div className="notes-panel">
+        <div className="notes-head"><b>Sect &amp; territory</b>
+          <span className="notes-prefs">{ui.economy.doctrine ? `arms class ${ui.economy.doctrine.armsClass}%` : ''}</span>
+        </div>
+        {ui.economy.doctrine && <div className="note"><span>
+          {ui.economy.doctrine.armsClass < 100 ? 'Light arms: your sect makes up in skill what it lacks in firepower. '
+            : ui.economy.doctrine.armsClass > 100 ? 'Heavy arms: superior weapons, but a costlier army to keep in the field. '
+            : 'Standard arms. '}
+          {doctrineLines(ui.economy.doctrine).join(' · ')}
+        </span></div>}
+        <div className="note"><span>
+          {ui.economy.claimCells
+            ? `${ui.economy.allied ? 'Your alliance holds' : 'You hold'} ${ui.economy.claimCells} cells of land: +${ui.economy.groupIncome} credits/min${ui.economy.allied ? ' shared by its border holders' : ''}. Home ground repairs and shields your forces, and slows and exposes intruders.`
+            : 'Close a perimeter of walls and defences (rock and cliffs count as natural borders) to claim the land inside. Held land pays every minute, repairs and shields your forces at home, and slows and exposes intruders.'}
+        </span></div>
+        {ui.economy.neighbours.filter(n => !n.allied && n.pid).length > 0 && <div className="note"><span>Border crossing rights</span></div>}
+        {ui.economy.neighbours.filter(n => !n.allied && n.pid).map(n => (
+          <div key={n.slot} className="note">
+            <span>{n.name}{n.granted ? ' · may cross' : ''}</span>
+            <span className="notes-prefs">
+              <button onClick={() => { connRef.current?.command({ t: 'setCrossing', playerId: n.pid!, on: !n.granted }); setNotice(n.granted ? `Revoked ${n.name}'s crossing rights.` : `Granted ${n.name} free passage.`); }}>
+                {n.granted ? 'Revoke' : 'Grant passage'}
+              </button>
+            </span>
+          </div>
+        ))}
       </div>}
       {showTransfer && <div className="notes-panel">
         <div className="notes-head"><b>Units crossing the frontier</b>

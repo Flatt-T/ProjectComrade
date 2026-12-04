@@ -801,4 +801,17 @@ export const MMO_MIGRATIONS: { version: number; name: string; sql: string }[] = 
         ('command', 'scheduled', 'protection', 'operation', 'transfer', 'accrual', 'world', 'seam'));
     `,
   },
+  {
+    version: 25,
+    name: 'rules adoption journal kind',
+    sql: `
+    -- THU-2944: a live region adopts a new rules section (the sect-doctrine and
+    -- territory economy) through one journaled 'rules' event, so the switch
+    -- happens at one exact tick on every runner and every replay.
+    alter table region_event drop constraint region_event_event_kind_check;
+    alter table region_event add constraint region_event_event_kind_check
+      check (event_kind in
+        ('command', 'scheduled', 'protection', 'operation', 'transfer', 'accrual', 'world', 'seam', 'rules'));
+    `,
+  },
 ];

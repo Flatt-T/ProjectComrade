@@ -52,6 +52,20 @@ export const counter = (n: bigint | number): Counter => {
  * in docs/persistent-world/DECISIONS.md §D. Profiles are versioned data, validated on
  * the wire — a region pins the profile version it was created under.
  */
+/** THU-2944 territory claims: what walls and defences closing a perimeter are worth. */
+export interface MmoTerritoryRules {
+  recomputeTicks: number; linkCells: number; minCells: number;
+  incomePer100CellsPerMinute: number; maxIncomeCells: number;
+  homeRepairPercentPerMinute: number; homeArmourPercent: number; intruderSlowPercent: number;
+}
+/** THU-2944 sect doctrine: compensation for lower-class arms, upkeep for top-class arms. */
+export interface MmoDoctrineRules {
+  fullDeficitPercent: number;
+  maxCostDiscountPercent: number; maxBuildSpeedPercent: number; maxMoveSpeedPercent: number;
+  maxSightCells: number; maxFieldRepairPercentPerMinute: number; maxVeterancyPercent: number;
+  fullSurplusPercent: number; maxUpkeepSurchargePercent: number;
+}
+
 export interface MmoRulesProfile {
   version: number;
   /** Milliseconds after the last live socket before a player counts as offline. */
@@ -154,6 +168,8 @@ export interface MmoRulesProfile {
     /** F3D bridges per new frontier region (omitted: the service default). */
     bridges?: number;
   };
+  /** THU-2944: sect doctrine and territory economy (absent: off). */
+  economy?: { territory?: MmoTerritoryRules; doctrines?: MmoDoctrineRules };
   /** Hibernation look-ahead for inbound transfers, milliseconds. */
   hibernateInboundLookaheadMs: number;
   /** Minimum time a region stays awake before it may hibernate again (anti-thrash). */
@@ -220,6 +236,20 @@ export const PERSISTENT_RULES_V1: MmoRulesProfile = {
     delayMs: 60_000,
     windowMs: 900_000,
     superweaponNearbyCells: 60,
+  },
+  // THU-2944: every sect earns its place; held land pays. Mirrors fusion ECONOMY_V1.
+  economy: {
+    territory: {
+      recomputeTicks: 150, linkCells: 2, minCells: 16,
+      incomePer100CellsPerMinute: 12, maxIncomeCells: 2500,
+      homeRepairPercentPerMinute: 2, homeArmourPercent: 15, intruderSlowPercent: 25,
+    },
+    doctrines: {
+      fullDeficitPercent: 50,
+      maxCostDiscountPercent: 30, maxBuildSpeedPercent: 30, maxMoveSpeedPercent: 20,
+      maxSightCells: 2, maxFieldRepairPercentPerMinute: 4, maxVeterancyPercent: 100,
+      fullSurplusPercent: 100, maxUpkeepSurchargePercent: 50,
+    },
   },
   worldgen: { width: 192, height: 192, seaLevel: 118, rivers: 6, resourceClusters: 56, resourceRadius: 8, spawnSitesMin: 16, maxAttempts: 64 },
 };
@@ -289,6 +319,20 @@ const isBool = (x: unknown): x is boolean => typeof x === 'boolean';
 const isPosInt = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x > 0;
 const isNonNegInt = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
 
+const PERCENT = (x: unknown) => isNonNegInt(x) && (x as number) <= 100;
+function economyValid(e: MmoRulesProfile['economy']): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const t = e.territory, d = e.doctrines;
+  if (t !== undefined && (!isPosInt(t.recomputeTicks) || !isNonNegInt(t.linkCells) || t.linkCells > 8 || !isPosInt(t.minCells)
+    || !isNonNegInt(t.incomePer100CellsPerMinute) || !isPosInt(t.maxIncomeCells)
+    || !PERCENT(t.homeRepairPercentPerMinute) || !PERCENT(t.homeArmourPercent) || !PERCENT(t.intruderSlowPercent) || t.intruderSlowPercent > 90)) return false;
+  if (d !== undefined && (!isPosInt(d.fullDeficitPercent) || d.fullDeficitPercent > 100 || !PERCENT(d.maxCostDiscountPercent)
+    || d.maxCostDiscountPercent > 90 || !isNonNegInt(d.maxBuildSpeedPercent) || !isNonNegInt(d.maxMoveSpeedPercent)
+    || !isNonNegInt(d.maxSightCells) || d.maxSightCells > 8 || !PERCENT(d.maxFieldRepairPercentPerMinute)
+    || !isNonNegInt(d.maxVeterancyPercent) || !isPosInt(d.fullSurplusPercent) || !isNonNegInt(d.maxUpkeepSurchargePercent))) return false;
+  return true;
+}
+
 function parseProfile(value: unknown): MmoRulesProfile {
   const v = object(value);
   const p = { ...PERSISTENT_RULES_V1, ...v } as MmoRulesProfile;
@@ -336,6 +380,7 @@ function parseProfile(value: unknown): MmoRulesProfile {
     || typeof p.spawnRegionPowerBandRatio !== 'number' || p.spawnRegionPowerBandRatio < 1
     || !isNonNegInt(p.spawnCohortBaselineScore)
     || (v.shieldRadiusCells !== undefined && !isPosInt(v.shieldRadiusCells))
+    || (p.economy !== undefined && !economyValid(p.economy))
     || !isNonNegInt(p.notifications?.delayMs) || !isPosInt(p.notifications?.windowMs)
     || !isPosInt(p.notifications?.superweaponNearbyCells)
     || (p.worldgen !== undefined && (!isPosInt(p.worldgen.width) || p.worldgen.width < 32 || p.worldgen.width > 256
@@ -619,6 +664,10 @@ export type MmoWorldAction =
   | { t: 'allianceSetPermissions'; playerId: MmoId; permissions: AlliancePermissions }
   | { t: 'allianceDisband' }
   | { t: 'setAutoRepair'; on: boolean }
+  /** THU-2944: grant (or revoke) a player free passage through your claimed territory. */
+  | { t: 'setCrossing'; playerId: MmoId; on: boolean }
+  /** THU-2944: send credits to a member of your alliance (land-holding alliances only). */
+  | { t: 'allianceTrade'; playerId: MmoId; amount: number }
   /** PW18: hand a unit (cargo included) to another region of the same world.
    *  The entity walks to the region edge, then the durable transfer protocol
    *  carries its full state — one stable identity, never duplicated. */
@@ -880,7 +929,7 @@ const SIM_KINDS = new Set(['move', 'attackMove', 'attack', 'fireAt', 'guard', 's
 const WORLD_KINDS = new Set(['sell', 'pack', 'unpack', 'redeploy', 'barterOffer', 'barterAccept', 'barterDecline', 'barterCancel',
   'selectShield', 'clearShield', 'endRecovery', 'settle', 'chat', 'ping', 'objectiveClaim', 'engineerRequest', 'engineerConsent', 'engineerCancel', 'engineerConsentList',
   'allianceCreate', 'allianceInvite', 'allianceJoin', 'allianceLeave', 'allianceKick',
-  'allianceSetPermissions', 'allianceDisband', 'setAutoRepair',
+  'allianceSetPermissions', 'allianceDisband', 'setAutoRepair', 'setCrossing', 'allianceTrade',
   'regionTransfer', 'regionTransferCancel', 'seamMove']);
 
 function ids(value: unknown, max = 64): value is MmoId[] {
@@ -964,6 +1013,8 @@ export function parseMmoAction(value: unknown): MmoAction {
     case 'allianceSetPermissions': if (!uuid(v.playerId)) throw new Error('allianceSetPermissions requires a player'); return { t, playerId: v.playerId, permissions: parseAlliancePermissions(v.permissions) } as MmoAction;
     case 'allianceDisband': return { t } as MmoAction;
     case 'setAutoRepair': if (typeof v.on !== 'boolean') throw new Error('setAutoRepair requires a boolean'); return { t, on: v.on } as MmoAction;
+    case 'setCrossing': if (!uuid(v.playerId) || typeof v.on !== 'boolean') throw new Error('setCrossing requires a player and a boolean'); return { t, playerId: v.playerId, on: v.on } as MmoAction;
+    case 'allianceTrade': if (!uuid(v.playerId) || !isPosInt(v.amount) || (v.amount as number) > 1_000_000) throw new Error('allianceTrade requires a player and an amount'); return { t, playerId: v.playerId, amount: v.amount } as MmoAction;
     case 'regionTransfer': if (!uuid(v.entityId) || !uuid(v.destRegionId)) throw new Error('regionTransfer requires entity and destination region'); return { t, entityId: v.entityId, destRegionId: v.destRegionId } as MmoAction;
     case 'seamMove': {
       needIds();
@@ -1022,6 +1073,7 @@ export const MMO_EVENT_KINDS = [
   'accrual',            // quiescent-interval arithmetic advance applied at wake (PW22)
   'world',              // world-level fact (site capture, salvage, ladder, objective)
   'seam',               // shots fired across a region seam, applied by the target region (THU-2943)
+  'rules',              // a rules section adopted by a live region at one exact tick (THU-2944 economy)
 ] as const;
 export type MmoEventKind = (typeof MMO_EVENT_KINDS)[number];
 

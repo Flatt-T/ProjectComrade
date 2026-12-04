@@ -94,6 +94,14 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // THU-2944 sect doctrine and territory economy: off until a journaled
+    // 'rules' event (system command setEconomy); the 2D view outlines claims.
+    // Engine-compat against d762…: IDENTICAL on all three.
+    artifact: '601e8e722e8d81a3eff385d63f6c907e52a264c0dd6da53f3696035103cb2752',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

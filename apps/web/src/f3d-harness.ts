@@ -3,7 +3,7 @@
 // local all-AI match through the same renderer the battle screens use and
 // records frame-time percentiles and renderer counters.
 //   /f3d.html?pack=<fusion id>&seed=7&players=4&speed=300&viewer=-1
-import { FUSIONS, Game, LocalSession, PACKS, WORLDGEN_DEFAULT, worldgenSpecFor } from '../../../packages/fusion/src/index';
+import { ECONOMY_V1, FUSIONS, Game, LocalSession, PACKS, WORLDGEN_DEFAULT, worldgenSpecFor } from '../../../packages/fusion/src/index';
 import { FusionRenderer3D } from '../../../packages/fusion-renderer-3d/src/renderer';
 import { structureArchetype, unitArchetype } from '../../../packages/fusion-renderer-3d/src/models';
 import { FusionRenderer } from '../../../packages/fusion/src/render';
@@ -82,6 +82,28 @@ if (q.get('gallery') === '1' && renderer instanceof FusionRenderer3D) {
     if (e && n % 4 === 2) e.hp = Math.floor(e.maxHp * 0.3);
     n++;
   }
+}
+
+// ?territory=1: the THU-2944 territory economy on, with a walled claim for
+// player 1 near the start and one for player 2, to review the border outlines.
+if (q.get('territory') === '1') {
+  (game as unknown as { mmo: unknown }).mmo = { structureHpMultiplier: 1, supplyCap: 0, upkeepPerPointPerMinute: 0, maxCompounds: 0, economy: ECONOMY_V1 };
+  const wall = Object.values(game.pack.structures).find(s => s.wall && s.w === 1 && s.h === 1);
+  const ok = (x: number, y: number) => {
+    if (x < 1 || y < 1 || x >= game.map.w - 1 || y >= game.map.h - 1) return false;
+    const i = y * game.map.w + x, t = game.pack.terrains[game.map.terrain[i]];
+    return !game.map.occupied[i] && !t.water && t.vehicle;
+  };
+  const ringFor = (slot: number, cx: number, cy: number, r: number) => {
+    if (!wall) return;
+    for (let d = -r; d <= r; d++) for (const [x, y] of [[cx + d, cy - r], [cx + d, cy + r], [cx - r, cy + d], [cx + r, cy + d]]) {
+      if (ok(x, y)) game.spawnStructure(wall.id, slot, x, y);
+    }
+  };
+  ringFor(0, start.x + 3, start.y + 3, 7);
+  const other = game.mapPreset.starts[1];
+  if (other) ringFor(1, other.x, other.y, 6);
+  game.recomputeTerritory();
 }
 
 const resize = () => { canvas.width = stage.clientWidth; canvas.height = stage.clientHeight; renderer.clampCamera(); };

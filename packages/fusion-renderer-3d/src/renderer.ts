@@ -654,6 +654,7 @@ export class FusionRenderer3D {
     this.syncCamera();
     this.placeEntities(frame, alpha);
     this.placeBridges(frame);
+    this.placeTerritory();
     this.placeGhost();
     if (this.renderer && !this.contextLost) {
       const pr = this.renderer.getPixelRatio();
@@ -925,9 +926,62 @@ export class FusionRenderer3D {
   // ---------------------------------------------------------------- lifecycle
 
   /** ENG-011: release every GPU resource and listener; safe to call twice. */
+  // ---------------------------------------------------------------- territory (THU-2944)
+
+  private borders: THREE.Mesh | null = null;
+  private bordersOf: Int32Array | null = null;
+  private bordersAlly = -2;
+  /** Claimed land is outlined along its border: green yours, blue allied, red anyone else's. */
+  private placeTerritory() {
+    const t = this.game.territory;
+    const me = this.game.players[this.viewer];
+    const ally = me?.ally ?? -1;
+    if (t === this.bordersOf && ally === this.bordersAlly) return;
+    this.bordersOf = t; this.bordersAlly = ally;
+    if (this.borders) { this.scene.remove(this.borders); this.borders.geometry.dispose(); (this.borders.material as THREE.Material).dispose(); this.borders = null; }
+    if (!t) return;
+    const { w, h } = this.game.map;
+    const mine = this.game.claimKey(this.viewer);
+    const allied = new Set<number>();
+    for (const p of this.game.players) if (p.slot !== this.viewer && ally >= 0 && p.ally === ally) allied.add(this.game.claimKey(p.slot));
+    const colour = (k: number) => k === mine ? [0.35, 1, 0.45] : allied.has(k) ? [0.4, 0.7, 1] : k === 1 ? [0.75, 0.75, 0.75] : [1, 0.35, 0.3];
+    // A low glowing fence along the border, fading upwards: legible from any angle.
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    const H = 0.32;
+    const seg = (x0: number, z0: number, x1: number, z1: number, k: number) => {
+      const y0 = Math.max(this.groundAt(x0, z0), WATER_SURFACE) + 0.02, y1 = Math.max(this.groundAt(x1, z1), WATER_SURFACE) + 0.02;
+      const n = pos.length / 3;
+      pos.push(x0, y0, z0, x1, y1, z1, x1, y1 + H, z1, x0, y0 + H, z0);
+      const [r, g, b] = colour(k);
+      col.push(r, g, b, 0.7, r, g, b, 0.7, r, g, b, 0, r, g, b, 0);
+      idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
+    };
+    const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : t[y * w + x]);
+    const inset = 0.08;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const k = t[y * w + x];
+      if (k <= 0) continue;
+      if (at(x - 1, y) !== k) seg(x + inset, y, x + inset, y + 1, k);
+      if (at(x + 1, y) !== k) seg(x + 1 - inset, y, x + 1 - inset, y + 1, k);
+      if (at(x, y - 1) !== k) seg(x, y + inset, x + 1, y + inset, k);
+      if (at(x, y + 1) !== k) seg(x, y + 1 - inset, x + 1, y + 1 - inset, k);
+    }
+    if (!pos.length) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    geo.setIndex(idx);
+    this.borders = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, fog: false,
+    }));
+    this.borders.renderOrder = 2;
+    this.scene.add(this.borders);
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.borders) { this.borders.geometry.dispose(); (this.borders.material as THREE.Material).dispose(); }
     window.removeEventListener('keydown', this.keyHandler);
     this.gl.removeEventListener('webglcontextlost', this.lostHandler);
     for (const p of Object.values(this.parts)) p.dispose();
