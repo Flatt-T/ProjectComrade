@@ -14,7 +14,7 @@ export interface OrbitCamera {
   pitch: number;
 }
 
-export const PITCH_MIN = (35 * Math.PI) / 180;
+export const PITCH_MIN = (22 * Math.PI) / 180;
 export const PITCH_MAX = (72 * Math.PI) / 180;
 export const DIST_MIN = 6;
 export const DIST_MAX = 120;

@@ -7,11 +7,12 @@
 // already drive on the Canvas2D FusionRenderer (camera, selection, picking,
 // ghost, markers, minimap), so either renderer can sit behind one UI.
 //
-// Meshes are original procedural primitives built from each entity's role
-// (infantry / vehicle / aircraft / naval / structure footprint, turret if it
-// is armed, harvester bin) and its owner's colour. They are placeholders for
-// the authored glTF pipeline (ENG-010 / ART-*), and are labelled as such.
+// Models are original, procedurally built 3D designs chosen by archetype from
+// each definition's role and stats (models.ts); the landscape adds presented
+// relief, water depth, forests and colour to the simulation's map (terrain.ts).
 import * as THREE from 'three';
+import { SUB, buildLandscape, type Landscape } from './terrain.js';
+import { sceneryParts, structureArchetype, structureParts, unitArchetype, unitParts, type ModelParts } from './models.js';
 import { LEPTONS } from '../../fusion/src/core.js';
 import type { Entity, Game } from '../../fusion/src/game.js';
 import {
@@ -76,17 +77,66 @@ const tmpP = new THREE.Vector3();
 const tmpS = new THREE.Vector3();
 const tmpC = new THREE.Color();
 const tmpV = new THREE.Vector3();
+/** Neutral paint base that owner colours are mixed toward. */
+const PAINT_BASE = new THREE.Color().setRGB(0.32, 0.33, 0.29);
 
 function compose(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number) {
   tmpQ.setFromAxisAngle(UP, yaw);
   return tmpM.compose(tmpP.set(x, y, z), tmpQ, tmpS.set(sx, sy, sz));
 }
 
-/** Stable small hash so a structure type keeps one silhouette everywhere. */
-function typeHash(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  return (h >>> 0) / 4294967296;
+/** Vertical sky gradient, also used (prefiltered) as the environment light. */
+function skyTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = 4; c.height = 256;
+  const g = c.getContext('2d')!;
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#4f82b8'); grad.addColorStop(0.42, '#9fc0dc'); grad.addColorStop(0.5, '#dfe6e6');
+  grad.addColorStop(0.53, '#a9a89a'); grad.addColorStop(1, '#4c4a40');
+  g.fillStyle = grad; g.fillRect(0, 0, 4, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.mapping = THREE.EquirectangularReflectionMapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Tileable grain (grey in [lo, hi]) that breaks up flat ground colour up close. */
+function noiseTexture(size: number, lo: number, hi: number, seed: number): THREE.Texture {
+  const data = new Uint8Array(size * size * 4);
+  let s = seed >>> 0;
+  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const base = new Float32Array(size * size).map(() => rnd());
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    // Two-scale grain: a blurred field plus fine speckle, wrapped so it tiles.
+    let v = 0;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) v += base[((y + dy + size) % size) * size + ((x + dx + size) % size)];
+    v = v / 25 * 0.7 + base[y * size + x] * 0.3;
+    const g = Math.round(255 * (lo + (hi - lo) * v));
+    data.set([g, g, g, 255], (y * size + x) * 4);
+  }
+  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Gentle ripple normals for the water surface (scrolled each frame). */
+function waterNormalTexture(): THREE.Texture {
+  const n = 128, data = new Uint8Array(n * n * 4);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const a = (x / n) * Math.PI * 2, b = (y / n) * Math.PI * 2;
+    const dx = 0.5 * Math.cos(a * 3 + b * 2) + 0.3 * Math.cos(a * 7 - b * 5) + 0.2 * Math.cos(a * 11 + b * 13);
+    const dy = 0.5 * Math.cos(b * 3 - a) + 0.3 * Math.cos(b * 7 + a * 4) + 0.2 * Math.cos(b * 13 - a * 9);
+    const len = Math.hypot(dx * 0.4, dy * 0.4, 1);
+    data.set([Math.round(((dx * 0.4) / len * 0.5 + 0.5) * 255), Math.round(((dy * 0.4) / len * 0.5 + 0.5) * 255), Math.round((1 / len * 0.5 + 0.5) * 255), 255], (y * n + x) * 4);
+  }
+  const t = new THREE.DataTexture(data, n, n, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(12, 12);
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
 }
 
 export class FusionRenderer3D {
@@ -107,15 +157,22 @@ export class FusionRenderer3D {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene = new THREE.Scene();
   private cam = new THREE.PerspectiveCamera(42, 1, 0.1, 600);
-  private sun = new THREE.DirectionalLight(0xfff2d8, 2.1);
+  private sun = new THREE.DirectionalLight(0xffeccc, 2.6);
+  private skyTex: THREE.Texture | null = null;
+  private envTex: THREE.Texture | null = null;
+  private land: Landscape | null = null;
+  private detailTex: THREE.Texture | null = null;
+  private waterNormal: THREE.Texture | null = null;
+  private scenery: Record<string, Part> = {};
+  private models = new Map<string, Part>();
+  private modelMat!: THREE.MeshStandardMaterial;
+  private rotorMat!: THREE.MeshStandardMaterial;
   private overlay: CanvasRenderingContext2D;
   private mapView!: MapViewV1;
   private mapRev = -1;
   private vtxH: Float32Array | null = null;
-  private beyond: THREE.Mesh | null = null;
   private terrain!: THREE.Mesh;
   private terrainGeo!: THREE.BufferGeometry;
-  private colorTex!: THREE.DataTexture;
   private fogTex!: THREE.DataTexture;
   private water!: THREE.Mesh;
   private parts: Record<string, Part> = {};
@@ -140,6 +197,8 @@ export class FusionRenderer3D {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.05;
     } catch {
       ok = false;
       this.gl.remove();
@@ -161,9 +220,18 @@ export class FusionRenderer3D {
     });
     this.camera = legacy;
 
-    this.scene.background = new THREE.Color(0x0b0f0c);
-    this.scene.fog = new THREE.Fog(0x0b0f0c, 80, 220);
-    this.scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x3a3020, 1.1));
+    // Sky: a soft gradient that also lights metal and water by reflection.
+    this.skyTex = skyTexture();
+    this.scene.background = this.skyTex;
+    if (this.renderer) {
+      const pm = new THREE.PMREMGenerator(this.renderer);
+      this.envTex = pm.fromEquirectangular(this.skyTex).texture;
+      pm.dispose();
+      this.scene.environment = this.envTex;
+      this.scene.environmentIntensity = 0.6;
+    }
+    this.scene.fog = new THREE.Fog(0xbfcdd6, 70, 260);
+    this.scene.add(new THREE.HemisphereLight(0xd8e8ff, 0x4a3c28, 0.85));
     this.sun.position.set(-30, 60, -20);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -183,6 +251,10 @@ export class FusionRenderer3D {
       if (e.key === '[') this.rotate(-Math.PI / 4);
       else if (e.key === ']') this.rotate(Math.PI / 4);
       else if (e.key === '\\') this.rotate(-this.orbit.yaw);
+      // Tilt from a low, cinematic angle to near top-down; Home resets the view.
+      else if (e.key === 'PageUp') { this.orbit.pitch += Math.PI / 24; this.clampCamera(); }
+      else if (e.key === 'PageDown') { this.orbit.pitch -= Math.PI / 24; this.clampCamera(); }
+      else if (e.key === 'Home') { this.orbit.pitch = (55 * Math.PI) / 180; this.rotate(-this.orbit.yaw); }
     };
     window.addEventListener('keydown', this.keyHandler);
   }
@@ -246,13 +318,12 @@ export class FusionRenderer3D {
 
   /** Terrain surface height under a fractional cell point (bilinear over the mesh's own vertices). */
   groundAt(cx: number, cy: number): number {
-    const m = this.mapView;
-    if (!m || !this.vtxH) return 0;
-    const x = Math.max(0, Math.min(m.w - 1e-4, cx)), y = Math.max(0, Math.min(m.h - 1e-4, cy));
-    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, vw = m.w + 1;
-    const a = this.vtxH[y0 * vw + x0], b = this.vtxH[y0 * vw + x0 + 1];
-    const c = this.vtxH[(y0 + 1) * vw + x0], d = this.vtxH[(y0 + 1) * vw + x0 + 1];
-    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+    const L = this.land;
+    if (!L) return 0;
+    const x = Math.max(0, Math.min(L.vw - 1.0001, (cx + L.margin) * SUB)), y = Math.max(0, Math.min(L.vh - 1.0001, (cy + L.margin) * SUB));
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, vw = L.vw, H = L.heights;
+    const i = y0 * vw + x0;
+    return (H[i] * (1 - fx) + H[i + 1] * fx) * (1 - fy) + (H[i + vw] * (1 - fx) + H[i + vw + 1] * fx) * fy;
   }
 
   /** Deck height when the cell is an intact bridge deck, else null. */
@@ -340,108 +411,109 @@ export class FusionRenderer3D {
   private rebuildTerrain() {
     const mv = this.mapView = buildMapView(this.game);
     const { w, h } = mv;
-    if (this.terrain) { this.scene.remove(this.terrain); this.terrainGeo.dispose(); this.colorTex.dispose(); }
-    // Vertex heights average the cells meeting at each corner, so shores and
-    // rock faces slope instead of tearing open.
-    const vw = w + 1, vh = h + 1;
+    if (this.terrain) { this.scene.remove(this.terrain); this.terrainGeo.dispose(); (this.terrain.material as THREE.Material).dispose(); }
+    // THU-2943: in a seamless world the landscape also covers a margin of the
+    // surrounding world, computed from the shared world field in world
+    // coordinates, so neighbouring regions agree on the relief where they meet.
+    const spec = this.game.worldgenSpec;
+    const world = spec?.world;
+    const L = this.land = buildLandscape(this.game, mv, world?.seed ?? 1, world ? {
+      margin: 16, ox: world.ox, oy: world.oy,
+      terrainAt: (x, y) => worldTerrainAt(this.game.pack, spec!, world.ox + x, world.oy + y),
+    } : {
+      // A bounded map: the land carries on past its edges (mirrored), dimmed
+      // a little, so the horizon is landscape rather than a void.
+      margin: 12, edgeDim: 0.35,
+      terrainAt: (x, y) => {
+        const mx = x < 0 ? -x - 1 : x >= w ? 2 * w - x - 1 : x, my = y < 0 ? -y - 1 : y >= h ? 2 * h - y - 1 : y;
+        return this.game.map.terrain[Math.max(0, Math.min(h - 1, my)) * w + Math.max(0, Math.min(w - 1, mx))];
+      },
+    });
+    const { vw, vh, margin: M } = L;
+    this.detailTex ??= noiseTexture(128, 0.78, 1.0, 7);
     const pos = new Float32Array(vw * vh * 3);
     const uv = new Float32Array(vw * vh * 2);
-    const vtx = this.vtxH = new Float32Array(vw * vh);
+    const vtx = this.vtxH = L.heights;
     for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) {
-      let sum = 0, n = 0;
-      for (const [dx, dy] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) {
-        const cx = x + dx, cy = y + dy;
-        if (cx < 0 || cy < 0 || cx >= w || cy >= h) continue;
-        sum += mv.heights[cy * w + cx]; n++;
-      }
       const k = y * vw + x;
-      pos[k * 3] = x; pos[k * 3 + 1] = n ? sum / n : 0; pos[k * 3 + 2] = y;
-      vtx[k] = pos[k * 3 + 1];
-      uv[k * 2] = x / w; uv[k * 2 + 1] = y / h;
+      pos[k * 3] = x / SUB - M; pos[k * 3 + 1] = vtx[k]; pos[k * 3 + 2] = y / SUB - M;
+      // Detail texture repeats every two cells.
+      uv[k * 2] = x / SUB / 2; uv[k * 2 + 1] = y / SUB / 2;
     }
-    const idx = new Uint32Array(w * h * 6);
+    // One continuous surface: no line marks where this region ends (regions
+    // are invisible to players). Fog of war carries out from the edge cells.
+    const idx = new Uint32Array((vw - 1) * (vh - 1) * 6);
     let p = 0;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    for (let y = 0; y < vh - 1; y++) for (let x = 0; x < vw - 1; x++) {
       const a = y * vw + x, b = a + 1, c = a + vw, d = c + 1;
-      idx[p++] = a; idx[p++] = c; idx[p++] = b;
-      idx[p++] = b; idx[p++] = c; idx[p++] = d;
+      idx[p++] = a; idx[p++] = c; idx[p++] = b; idx[p++] = b; idx[p++] = c; idx[p++] = d;
     }
     const geo = this.terrainGeo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.BufferAttribute(L.colors, 3));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
 
-    const rgba = new Uint8Array(w * h * 4);
-    for (let i = 0; i < w * h; i++) {
-      rgba[i * 4] = mv.colors[i * 3]; rgba[i * 4 + 1] = mv.colors[i * 3 + 1]; rgba[i * 4 + 2] = mv.colors[i * 3 + 2]; rgba[i * 4 + 3] = 255;
-    }
-    this.colorTex = new THREE.DataTexture(rgba, w, h, THREE.RGBAFormat);
-    this.colorTex.colorSpace = THREE.SRGBColorSpace;
-    this.colorTex.magFilter = THREE.LinearFilter;
-    this.colorTex.needsUpdate = true;
     if (!this.fogTex || this.fogTex.image.width !== w) {
       this.fogTex?.dispose();
       this.fogTex = new THREE.DataTexture(new Uint8Array(w * h).fill(255), w, h, THREE.RedFormat);
       this.fogTex.magFilter = THREE.LinearFilter;
       this.fogTex.needsUpdate = true;
     }
-    const mat = new THREE.MeshLambertMaterial({ map: this.colorTex });
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, map: this.detailTex, roughness: 0.95, metalness: 0 });
     this.applyFog(mat, w, h);
     this.terrain = new THREE.Mesh(geo, mat);
     this.terrain.receiveShadow = true;
     this.scene.add(this.terrain);
 
     if (this.water) { this.scene.remove(this.water); this.water.geometry.dispose(); (this.water.material as THREE.Material).dispose(); }
-    const waterMat = new THREE.MeshPhongMaterial({ color: 0x2a6f9e, transparent: true, opacity: 0.82, shininess: 40, specular: 0x2a4050 });
+    this.waterNormal ??= waterNormalTexture();
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: 0x1f5f78, roughness: 0.12, metalness: 0.05, transparent: true, opacity: 0.8,
+      normalMap: this.waterNormal, normalScale: new THREE.Vector2(0.35, 0.35),
+    });
     this.applyFog(waterMat, w, h);
     this.water = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), waterMat);
     this.water.receiveShadow = true;
     this.scene.add(this.water);
-    this.water.scale.set(w, 1, h);
+    this.water.scale.set(w + 2 * M, 1, h + 2 * M);
     this.water.position.set(w / 2, WATER_SURFACE, h / 2);
-    this.buildBeyond();
+    this.placeScenery(L, w, h);
     // Bridges are terrain infrastructure: the same fog shading applies to them.
     for (const k of ['bridgeDeck', 'rail', 'pier', 'hut', 'hutRoof']) this.applyFog(this.parts[k].mesh.material as THREE.Material, w, h);
   }
 
-  /**
-   * THU-2943 seamless world: the land just beyond this region's edges, sampled
-   * from the shared world field every region agrees on, drawn dim and distant
-   * so the world visibly continues past the border. Public terrain only: no
-   * neighbour units or structures are revealed.
-   */
-  private buildBeyond() {
-    if (this.beyond) { this.scene.remove(this.beyond); this.beyond.geometry.dispose(); (this.beyond.material as THREE.Material).dispose(); this.beyond = null; }
-    const spec = this.game.worldgenSpec;
-    if (!spec?.world) return;
-    const { w, h } = this.game.map;
-    const M = 16;
-    const pos: number[] = [], col: number[] = [];
-    const colours = this.game.pack.terrains.map(t => new THREE.Color(t.color));
-    const heightOf = (t: number) => (this.game.pack.terrains[t]?.water ? -0.32 : 0);
-    const tAt = (x: number, y: number) => worldTerrainAt(this.game.pack, spec, spec.world!.ox + x, spec.world!.oy + y);
-    for (let y = -M; y < h + M; y++) for (let x = -M; x < w + M; x++) {
-      if (x >= 0 && y >= 0 && x < w && y < h) continue;
-      const t = tAt(x, y);
-      const c = colours[t] ?? new THREE.Color(0x556644);
-      const fade = 0.55 * (1 - Math.min(1, Math.max(0, Math.max(-x, -y, x - (w - 1), y - (h - 1)) - 1) / M));
-      const y0 = heightOf(t);
-      // Same winding as the terrain mesh (counter-clockwise from above, normals up).
-      const quad = [[x, y], [x, y + 1], [x + 1, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
-      for (const [qx, qy] of quad) {
-        pos.push(qx, y0, qy);
-        col.push(c.r * fade, c.g * fade, c.b * fade);
+  /** Forests, boulders and shrubs: instanced, fogged like the ground they stand on. */
+  private placeScenery(L: Landscape, w: number, h: number) {
+    for (const p of Object.values(this.scenery)) p.dispose();
+    this.scenery = {};
+    const leaf = { conifer: new THREE.Color(0x27512a), broadleaf: new THREE.Color(0x3d6527), boulder: new THREE.Color(0x77736a), shrub: new THREE.Color(0x56772f) };
+    const bark = new THREE.Color(1, 1, 1);
+    for (const kind of ['conifer', 'broadleaf', 'boulder', 'shrub'] as const) {
+      const items = L.scenery.filter(s => s.kind === kind);
+      if (!items.length) continue;
+      const geo = sceneryParts(kind);
+      const mk = (g: THREE.BufferGeometry | null, rough: number) => {
+        if (!g) return null;
+        const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: rough, metalness: 0, flatShading: kind === 'boulder' });
+        this.applyFog(mat, w, h);
+        const part = new Part(this.scene, g, mat, items.length + 1);
+        part.begin();
+        return part;
+      };
+      const trunk = mk(geo.trunk, 0.95), crown = mk(geo.crown, kind === 'boulder' ? 0.9 : 0.8);
+      for (const s of items) {
+        const m = compose(s.x, s.y - 0.02, s.z, s.yaw, s.scale, s.scale * (kind === 'conifer' ? 1 + 0.25 * s.tint : 1), s.scale);
+        trunk?.push(m, bark);
+        tmpC.copy(leaf[kind]).multiplyScalar(1 + 0.18 * s.tint);
+        crown?.push(m, tmpC);
       }
+      trunk?.end(); crown?.end();
+      if (trunk) this.scenery[`${kind}-trunk`] = trunk;
+      if (crown) this.scenery[`${kind}-crown`] = crown;
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    geo.computeVertexNormals();
-    this.beyond = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
-    this.beyond.receiveShadow = true;
-    this.scene.add(this.beyond);
   }
 
   /**
@@ -476,25 +548,13 @@ export class FusionRenderer3D {
   private buildParts() {
     const std = (rough = 0.7) => new THREE.MeshStandardMaterial({ roughness: rough, metalness: 0.15 });
     const S = this.scene;
+    // Models: vertex colours carry each part's own tone; the instance colour
+    // tints team panels with the owner's colour and dims fixed detail with damage.
+    this.modelMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35 });
+    this.rotorMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.4, transparent: true, opacity: 0.85 });
     this.parts = {
-      hull: new Part(S, new THREE.BoxGeometry(0.62, 0.26, 0.86).translate(0, 0.13, 0), std()),
-      track: new Part(S, new THREE.BoxGeometry(0.74, 0.14, 0.9).translate(0, 0.07, 0), std(0.95)),
-      turret: new Part(S, new THREE.CylinderGeometry(0.2, 0.24, 0.16, 10).translate(0, 0.34, 0), std()),
-      barrel: new Part(S, new THREE.CylinderGeometry(0.035, 0.035, 0.5, 6).rotateX(Math.PI / 2).translate(0, 0.35, 0.3), std(0.4)),
-      bin: new Part(S, new THREE.BoxGeometry(0.5, 0.24, 0.42).translate(0, 0.36, -0.12), std()),
-      body: new Part(S, new THREE.CapsuleGeometry(0.07, 0.16, 3, 6).translate(0, 0.17, 0), std()),
-      head: new Part(S, new THREE.SphereGeometry(0.055, 8, 6).translate(0, 0.36, 0), std()),
-      gun: new Part(S, new THREE.BoxGeometry(0.03, 0.03, 0.2).translate(0.06, 0.2, 0.1), std(0.4)),
-      fuselage: new Part(S, new THREE.ConeGeometry(0.16, 0.9, 8).rotateX(Math.PI / 2), std(0.35)),
-      wing: new Part(S, new THREE.BoxGeometry(0.95, 0.04, 0.24).translate(0, 0, -0.05), std(0.35)),
       shadow: new Part(S, new THREE.CircleGeometry(0.32, 12).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }), 128, false),
-      ship: new Part(S, new THREE.CylinderGeometry(0.22, 0.08, 1.1, 6, 1).rotateX(Math.PI / 2).scale(1, 0.55, 1).translate(0, 0.08, 0), std(0.5)),
-      deck: new Part(S, new THREE.BoxGeometry(0.22, 0.18, 0.34).translate(0, 0.24, -0.08), std()),
-      base: new Part(S, new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), std(0.85)),
-      roof: new Part(S, new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), std(0.6)),
-      stack: new Part(S, new THREE.CylinderGeometry(0.12, 0.15, 1, 8).translate(0, 0.5, 0), std(0.7)),
-      dome: new Part(S, new THREE.SphereGeometry(0.5, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), std(0.5)),
-      crystal: new Part(S, new THREE.OctahedronGeometry(0.16, 0).scale(0.8, 1.4, 0.8).translate(0, 0.12, 0), new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.1, emissive: 0x222200 }), 1024, false),
+      crystal: new Part(S, new THREE.OctahedronGeometry(0.16, 0).scale(0.8, 1.4, 0.8).translate(0, 0.12, 0), new THREE.MeshStandardMaterial({ roughness: 0.2, metalness: 0.1, emissive: 0x1c2a08 }), 1024, false),
       ring: new Part(S, new THREE.RingGeometry(0.42, 0.5, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }), 64, false),
       bridgeDeck: new Part(S, new THREE.BoxGeometry(1, 0.14, 1).translate(0, -0.07, 0), std(0.85), 128),
       rail: new Part(S, new THREE.BoxGeometry(1, 0.16, 0.08).translate(0, 0.08, 0), std(0.6), 128),
@@ -502,10 +562,58 @@ export class FusionRenderer3D {
       scaffold: new Part(S, new THREE.BoxGeometry(0.96, 0.4, 0.96).translate(0, -0.2, 0), new THREE.MeshBasicMaterial({ color: 0xe8c040, wireframe: true, transparent: true, opacity: 0.7 }), 64, false),
       hut: new Part(S, new THREE.BoxGeometry(0.62, 0.42, 0.62).translate(0, 0.21, 0), std(0.8), 16),
       hutRoof: new Part(S, new THREE.ConeGeometry(0.5, 0.3, 4).rotateY(Math.PI / 4).translate(0, 0.57, 0), std(0.7), 16),
-      shot: new Part(S, new THREE.SphereGeometry(0.06, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff }), 128, false),
-      blast: new Part(S, new THREE.SphereGeometry(0.5, 12, 8), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false }), 128, false),
+      shot: new Part(S, new THREE.SphereGeometry(0.05, 6, 4), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 128, false),
+      blast: new Part(S, new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending }), 128, false),
+      smoke: new Part(S, new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, transparent: true, opacity: 0.45, depthWrite: false }), 128, false),
+      fire: new Part(S, new THREE.ConeGeometry(0.3, 0.8, 7).translate(0, 0.4, 0), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending }), 64, false),
     };
     for (const [name, part] of Object.entries(this.parts)) part.name = name;
+  }
+
+  /** The instanced part for one model mesh, created on first use. */
+  private model(key: string, geo: THREE.BufferGeometry | null | undefined, rotor = false): Part | null {
+    if (!geo) return null;
+    let p = this.models.get(key);
+    if (!p) {
+      p = new Part(this.scene, geo.clone(), rotor ? this.rotorMat : this.modelMat, 32);
+      p.name = key;
+      p.begin();
+      this.models.set(key, p);
+    }
+    return p;
+  }
+
+  /** Place every mesh of a model: hull, turret (own yaw) and rotor (spinning). */
+  private pushModel(key: string, m: ModelParts, x: number, y: number, z: number, yaw: number, tyaw: number,
+    sx: number, sy: number, sz: number, team: THREE.Color, tint: THREE.Color, spin: number) {
+    this.model(`${key}:t`, m.team)?.push(compose(x, y, z, yaw, sx, sy, sz), team);
+    this.model(`${key}:f`, m.fixed)?.push(compose(x, y, z, yaw, sx, sy, sz), tint);
+    this.model(`${key}:tt`, m.turretTeam)?.push(compose(x, y, z, tyaw, sx, sy, sz), team);
+    this.model(`${key}:tf`, m.turretFixed)?.push(compose(x, y, z, tyaw, sx, sy, sz), tint);
+    if (m.rotor && m.rotorAt) {
+      const [ox, oy, oz] = m.rotorAt;
+      const c = Math.cos(yaw), s = Math.sin(yaw);
+      const rx = ox * sx, rz = oz * sz;
+      const u = Math.min(sx, sz);
+      this.model(`${key}:r`, m.rotor, true)?.push(compose(x + rx * c + rz * s, y + oy * sy, z - rx * s + rz * c, spin, u, sy, u), tint);
+    }
+  }
+
+  /** Smoke from damaged entities, and fire when badly hurt. */
+  private damageFx(id: number, x: number, top: number, z: number, hpFrac: number, size: number, tick: number) {
+    if (hpFrac >= 0.5) return;
+    const heavy = hpFrac < 0.25;
+    for (let k = 0; k < (heavy ? 4 : 2); k++) {
+      const ph = (tick * 0.02 + k / (heavy ? 4 : 2) + id * 0.137) % 1;
+      const drift = Math.sin(id * 1.7 + k * 2.1) * 0.25 * ph;
+      const s = size * (0.12 + 0.3 * ph);
+      const g = heavy ? 0.12 + 0.12 * ph : 0.32 + 0.2 * ph;
+      this.parts.smoke.push(compose(x + drift, top + ph * 1.1 * size, z + drift * 0.6, 0, s, s, s), tmpC.setRGB(g, g, g));
+    }
+    if (heavy) {
+      const f = 0.75 + 0.25 * Math.sin(tick * 0.9 + id);
+      this.parts.fire.push(compose(x, top - 0.1 * size, z, tick * 0.2, size * 0.5 * f, size * 0.6 * f, size * 0.5 * f), tmpC.setRGB(1, 0.45 + 0.2 * f, 0.1));
+    }
   }
 
   private resourcesDirty = true;
@@ -521,7 +629,8 @@ export class FusionRenderer3D {
       tmpC.setRGB(m.resourceColors[i * 3] / 255, m.resourceColors[i * 3 + 1] / 255, m.resourceColors[i * 3 + 2] / 255, THREE.SRGBColorSpace);
       for (let k = 0; k < lvl + 1; k++) {
         const jx = ((i * 37 + k * 61) % 100) / 100, jy = ((i * 53 + k * 29) % 100) / 100;
-        P.push(compose(x + 0.2 + jx * 0.6, m.heights[i], y + 0.2 + jy * 0.6, k * 1.3, 1, 0.7 + 0.25 * lvl, 1), tmpC);
+        const px = x + 0.2 + jx * 0.6, pz = y + 0.2 + jy * 0.6;
+        P.push(compose(px, this.groundAt(px, pz), pz, k * 1.3, 1, 0.7 + 0.25 * lvl, 1), tmpC);
       }
     }
     P.end();
@@ -541,6 +650,7 @@ export class FusionRenderer3D {
     }
     if (this.resourcesDirty) { this.placeResources(frame.fog); this.resourcesDirty = false; }
     this.updateFog(frame);
+    if (this.waterNormal) { const t = performance.now() / 1000; this.waterNormal.offset.set(t * 0.012, t * 0.007); }
     this.syncCamera();
     this.placeEntities(frame, alpha);
     this.placeBridges(frame);
@@ -553,71 +663,76 @@ export class FusionRenderer3D {
     this.drawOverlay(frame, alpha);
   }
 
+  private tops = new Map<number, number>();
   private placeEntities(frame: RenderFrameV1, alpha: number) {
     const own = (p: Part) => p !== this.parts.crystal && !BRIDGE_PARTS.has(p.name);
     for (const p of Object.values(this.parts)) if (own(p)) p.begin();
+    for (const p of this.models.values()) p.begin();
+    this.tops.clear();
     const P = this.parts;
-    const team = new THREE.Color(), dark = new THREE.Color(), metal = new THREE.Color(0x8a8f8c);
+    const team = new THREE.Color(), tint = new THREE.Color();
+    const tick = frame.tick + alpha;
     for (const e of frame.entities) {
       const [r, g, b] = hexRgb(e.color);
-      team.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
-      dark.copy(team).multiplyScalar(0.55);
+      // Owner colours read as painted military finishes, not flat primaries.
+      team.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace).lerp(PAINT_BASE, 0.3);
+      if (e.kind === 'structure') { this.placeStructure(e, team, tick); continue; }
       const x = e.px + (e.x - e.px) * alpha, z = e.py + (e.y - e.py) * alpha;
       const deck = e.onDeck ? this.deckAt(x, z) : null;
       const ground = deck ?? Math.max(this.groundAt(x, z), WATER_SURFACE);
-      if (e.kind === 'structure') { this.placeStructure(e, team, dark, metal); continue; }
       const yaw = facingYaw(e.facing), tyaw = facingYaw(e.turret);
+      const arch = this.unitArch(e.type);
+      const m = unitParts(arch);
+      const dim = 0.6 + 0.4 * e.hpFrac;
+      tint.setRGB(dim, dim, dim);
+      let y = ground;
+      const moving = e.x !== e.px || e.y !== e.py;
       switch (e.unitKind) {
-        case 'infantry': {
-          const sp = facingYaw(e.facing);
-          P.body.push(compose(x, ground, z, sp, 1, 1, 1), team);
-          P.head.push(compose(x, ground, z, sp, 1, 1, 1), tmpC.setRGB(0.85, 0.72, 0.6));
-          if (e.hasWeapon) P.gun.push(compose(x, ground, z, sp, 1, 1, 1), metal);
+        case 'infantry': if (moving) y += Math.abs(Math.sin(tick * 0.8 + e.id)) * 0.025; break;
+        case 'aircraft':
+          y = ground + e.altitude + Math.sin((tick + e.id) * 0.15) * 0.04;
+          P.shadow.push(compose(x, Math.max(this.groundAt(x, z), WATER_SURFACE) + 0.02, z, 0, 1, 1, 1), tmpC.setRGB(0, 0, 0));
           break;
-        }
-        case 'aircraft': {
-          const y = ground + e.altitude + Math.sin((frame.tick + e.id) * 0.15) * 0.04;
-          P.fuselage.push(compose(x, y, z, yaw, 1, 1, 1), team);
-          P.wing.push(compose(x, y, z, yaw, 1, 1, 1), dark);
-          P.shadow.push(compose(x, ground + 0.02, z, 0, 1, 1, 1), tmpC.setRGB(0, 0, 0));
-          break;
-        }
-        case 'naval': {
-          P.ship.push(compose(x, WATER_SURFACE, z, yaw, 1, 1, 1), dark);
-          P.deck.push(compose(x, WATER_SURFACE, z, yaw, 1, 1, 1), team);
-          if (e.hasWeapon) {
-            P.turret.push(compose(x, WATER_SURFACE + 0.05, z + 0, tyaw, 0.8, 0.8, 0.8), team);
-            P.barrel.push(compose(x, WATER_SURFACE + 0.05, z, tyaw, 0.8, 0.8, 0.8), metal);
-          }
-          break;
-        }
-        default: {
-          P.track.push(compose(x, ground, z, yaw, 1, 1, 1), tmpC.setRGB(0.16, 0.16, 0.15));
-          P.hull.push(compose(x, ground + 0.08, z, yaw, 1, 1, 1), team);
-          if (e.harvester) P.bin.push(compose(x, ground + 0.08, z, yaw, 1, e.tags.includes('laden') ? 1.25 : 1, 1), dark);
-          if (e.hasWeapon) {
-            P.turret.push(compose(x, ground + 0.08, z, tyaw, 1, 1, 1), dark);
-            P.barrel.push(compose(x, ground + 0.08, z, tyaw, 1, 1, 1), metal);
-          }
-        }
+        case 'naval': y = WATER_SURFACE + Math.sin((tick + e.id * 7) * 0.08) * 0.015; break;
+        default: if (arch === 'hover') y = ground + 0.06 + Math.sin((tick + e.id) * 0.12) * 0.015;
       }
+      const spin = arch === 'heli' || arch === 'transport' ? tick * 0.9 : 0;
+      // Units read clearly at battle zoom: infantry a little larger than life.
+      const sc = e.unitKind === 'infantry' ? 1.45 : 1.1;
+      this.pushModel(`u:${arch}`, m, x, y, z, yaw, e.hasWeapon ? tyaw : yaw, sc, sc, sc, team, tint, spin);
+      const top = y + m.top * sc;
+      this.tops.set(e.id, top);
+      this.damageFx(e.id, x, top, z, e.hpFrac, e.unitKind === 'infantry' ? 0.4 : 0.8, tick);
       if (this.selected.has(e.id) || this.hover === e.id) {
         const c = e.relation === 'own' ? tmpC.setRGB(0.3, 1, 0.4) : e.relation === 'ally' ? tmpC.setRGB(0.4, 0.7, 1) : tmpC.setRGB(1, 0.35, 0.3);
-        P.ring.push(compose(x, ground + 0.03, z, 0, e.unitKind === 'naval' ? 1.4 : 1, 1, e.unitKind === 'naval' ? 1.4 : 1), c);
+        const big = e.unitKind === 'naval' ? 1.5 : arch === 'mcv' || arch === 'harvester' || arch === 'heavyTank' ? 1.25 : e.unitKind === 'infantry' ? 0.6 : 1;
+        P.ring.push(compose(x, ground + 0.03, z, 0, big, 1, big), c);
       }
     }
     for (const s of frame.projectiles) {
       const gy = Math.max(this.groundAt(s.x, s.y), WATER_SURFACE);
-      P.shot.push(compose(s.x, gy + 0.45, s.y, 0, 1, 1, 1), tmpC.setRGB(1, 0.9, 0.5));
+      P.shot.push(compose(s.x, gy + 0.4, s.y, 0, 1, 1, 1), tmpC.setRGB(1, 0.9, 0.55));
     }
     for (const fx of frame.effects) {
       if (!/explo|blast|boom|death|hit|nuke|ion|strike/i.test(fx.kind)) continue;
-      const k = fx.t, size = /nuke|ion|strike/i.test(fx.kind) ? 3 : 0.6;
+      // Superweapon strikes are huge; note 'explosion' itself contains 'ion'.
+      const k = fx.t, size = /nuke|ionStrike|laserStrike/.test(fx.kind) ? 3 : /^big/.test(fx.kind) ? 1.4 : /hit/i.test(fx.kind) ? 0.35 : 0.7;
       const gy = Math.max(this.groundAt(fx.x, fx.y), WATER_SURFACE);
       const s = size * (0.3 + k);
-      P.blast.push(compose(fx.x, gy + 0.2, fx.y, 0, s, s * 0.8, s), tmpC.setRGB(1, 0.75 - 0.5 * k, 0.25 * (1 - k)));
+      // Additive: the fireball fades as it swells and rises.
+      const glow = Math.pow(1 - k, 1.6);
+      P.blast.push(compose(fx.x, gy + 0.15 + k * 0.45 * size, fx.y, k * 3, s, s * 0.85, s), tmpC.setRGB(glow, (0.75 - 0.5 * k) * glow, 0.3 * (1 - k) * glow));
+      if (k > 0.3 && size >= 0.7) P.smoke.push(compose(fx.x, gy + 0.3 + k * 0.6, fx.y, 0, s * 0.8, s * 0.8, s * 0.8), tmpC.setRGB(0.2, 0.2, 0.2));
     }
     for (const p of Object.values(this.parts)) if (own(p)) p.end();
+    for (const p of this.models.values()) p.end();
+  }
+
+  private archCache = new Map<string, ReturnType<typeof unitArchetype>>();
+  private unitArch(type: string) {
+    let a = this.archCache.get(type);
+    if (!a) { a = unitArchetype(this.game, type); this.archCache.set(type, a); }
+    return a;
   }
 
   /**
@@ -672,30 +787,22 @@ export class FusionRenderer3D {
     for (const k of BRIDGE_PARTS) P[k].end();
   }
 
-  private placeStructure(e: EntityViewV1, team: THREE.Color, dark: THREE.Color, metal: THREE.Color) {
+  private placeStructure(e: EntityViewV1, team: THREE.Color, tick: number) {
     const P = this.parts;
-    const hsh = typeHash(e.type);
+    const arch = structureArchetype(this.game, e.type);
+    const m = structureParts(arch);
     const cx = e.cx + e.w / 2, cz = e.cy + e.h / 2;
     let ground = -Infinity;
-    for (let y = e.cy; y < e.cy + e.h; y++) for (let x = e.cx; x < e.cx + e.w; x++) ground = Math.max(ground, this.groundAt(x, y));
+    for (let y = e.cy; y <= e.cy + e.h; y++) for (let x = e.cx; x <= e.cx + e.w; x++) ground = Math.max(ground, this.groundAt(x, y));
     if (!Number.isFinite(ground)) ground = 0;
-    const small = e.w * e.h <= 1;
-    const height = small ? 0.45 + hsh * 0.35 : 0.55 + hsh * 0.9 + Math.min(e.w, e.h) * 0.12;
+    const s = Math.min(e.w, e.h);
     const built = Math.min(1, Math.max(0.15, (this.lastFrame!.tick - e.born) / 30));
-    const hpDim = 0.55 + 0.45 * e.hpFrac;
-    P.base.push(compose(cx, ground, cz, 0, e.w * 0.92, height * built, e.h * 0.92), tmpC.setRGB(0.55 * hpDim, 0.55 * hpDim, 0.52 * hpDim));
-    if (!small) {
-      P.roof.push(compose(cx, ground + height * built, cz, 0, e.w * 0.7, 0.12, e.h * 0.7), team);
-      const variant = Math.floor(hsh * 4);
-      if (variant === 0) P.stack.push(compose(e.cx + 0.45, ground + height * built, e.cy + 0.45, 0, 1, 0.7 + hsh, 1), metal);
-      else if (variant === 1) P.dome.push(compose(cx, ground + height * built + 0.1, cz, 0, Math.min(e.w, e.h) * 0.6, 0.6, Math.min(e.w, e.h) * 0.6), dark);
-      else if (variant === 2) P.stack.push(compose(e.cx + e.w - 0.45, ground + height * built, e.cy + e.h - 0.45, 0, 1.4, 0.5 + hsh, 1.4), dark);
-    }
-    if (e.hasWeapon) {
-      const tyaw = facingYaw(e.turret);
-      P.turret.push(compose(cx, ground + height * built - 0.28, cz, tyaw, 1.2, 1.2, 1.2), team);
-      P.barrel.push(compose(cx, ground + height * built - 0.28, cz, tyaw, 1.3, 1.3, 1.3), metal);
-    }
+    const dim = 0.6 + 0.4 * e.hpFrac;
+    const tint = tmpC.clone().setRGB(dim, dim, dim);
+    this.pushModel(`s:${arch}`, m, cx, ground, cz, 0, e.hasWeapon ? facingYaw(e.turret) : 0, e.w, s * built, e.h, team, tint, tick * 0.04);
+    const top = ground + m.top * s * built;
+    this.tops.set(e.id, top);
+    this.damageFx(e.id, cx, top, cz, e.hpFrac, Math.max(1, s * 0.8), tick);
     if (this.selected.has(e.id) || this.hover === e.id) {
       const c = e.relation === 'own' ? tmpC.setRGB(0.3, 1, 0.4) : tmpC.setRGB(1, 0.35, 0.3);
       P.ring.push(compose(cx, ground + 0.03, cz, 0, e.w * 1.05, 1, e.h * 1.05), c);
@@ -734,7 +841,7 @@ export class FusionRenderer3D {
       if (!show) continue;
       const x = e.kind === 'structure' ? e.cx + e.w / 2 : e.px + (e.x - e.px) * alpha;
       const z = e.kind === 'structure' ? e.cy + e.h / 2 : e.py + (e.y - e.py) * alpha;
-      const top = (e.kind === 'structure' ? 1.6 : e.layer === 'air' ? e.altitude + 0.5 : 0.7) + Math.max(this.groundAt(x, z), WATER_SURFACE);
+      const top = (this.tops.get(e.id) ?? 0.7 + Math.max(this.groundAt(x, z), WATER_SURFACE)) + 0.25;
       const s = this.worldToScreen(x, top, z);
       if (s.behind || s.x < -50 || s.y < -50 || s.x > w + 50 || s.y > h + 50) continue;
       const bw = e.kind === 'structure' ? 18 + e.w * 10 : 22;
@@ -824,10 +931,14 @@ export class FusionRenderer3D {
     window.removeEventListener('keydown', this.keyHandler);
     this.gl.removeEventListener('webglcontextlost', this.lostHandler);
     for (const p of Object.values(this.parts)) p.dispose();
-    this.terrainGeo?.dispose(); this.colorTex?.dispose(); this.fogTex?.dispose();
+    for (const p of this.models.values()) p.dispose();
+    for (const p of Object.values(this.scenery)) p.dispose();
+    this.modelMat.dispose(); this.rotorMat.dispose();
+    this.terrainGeo?.dispose(); this.fogTex?.dispose();
+    (this.terrain?.material as THREE.Material | undefined)?.dispose();
+    this.detailTex?.dispose(); this.waterNormal?.dispose(); this.skyTex?.dispose(); this.envTex?.dispose();
     this.ghostMesh.geometry.dispose(); (this.ghostMesh.material as THREE.Material).dispose();
     if (this.water) { this.water.geometry.dispose(); (this.water.material as THREE.Material).dispose(); }
-    if (this.beyond) { this.beyond.geometry.dispose(); (this.beyond.material as THREE.Material).dispose(); }
     this.renderer?.dispose();
     this.renderer?.forceContextLoss?.();
     this.gl.remove();

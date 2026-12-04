@@ -17,8 +17,9 @@ export function preferredView(): ViewMode {
   try {
     const q = new URLSearchParams(location.search).get('view');
     if (q === '3d' || q === '2d') return q;
-    return localStorage.getItem(KEY) === '3d' ? '3d' : '2d';
-  } catch { return '2d'; }
+    // 3D is the default; a player who switched to 2D keeps their choice.
+    return localStorage.getItem(KEY) === '2d' ? '2d' : '3d';
+  } catch { return '3d'; }
 }
 
 export function savePreferredView(mode: ViewMode) {
