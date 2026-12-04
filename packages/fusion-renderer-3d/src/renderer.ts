@@ -291,8 +291,17 @@ export class FusionRenderer3D {
     this.clampCamera();
   }
 
+  /** THU-2943: cells the camera target may travel past the map edge (seamless world). */
+  overscan = 0;
+  /**
+   * THU-2943 seam bridges: deck cells of the neighbouring regions' bridge
+   * halves past this map's edges (this map's cells), with each span's live
+   * state, so a seam bridge reads as one bridge. Supplied by the world screen.
+   */
+  beyondDecks: readonly { x: number; y: number; up: boolean }[] = [];
+
   clampCamera() {
-    clampOrbit(this.orbit, this.game.map.w, this.game.map.h);
+    clampOrbit(this.orbit, this.game.map.w, this.game.map.h, this.overscan);
     this.zoom = BASE_DIST / this.orbit.dist;
   }
 
@@ -783,6 +792,23 @@ export class FusionRenderer3D {
         const x = (h % map.w) + 0.5, z = Math.floor(h / map.w) + 0.5, gy = this.groundAt(x, z);
         P.hut.push(compose(x, gy, z, 0, 1, 1, 1), hutCol);
         P.hutRoof.push(compose(x, gy, z, 0, 1, 1, 1), b.job ? tmpC.setRGB(0.9, 0.75, 0.25) : roofCol);
+      }
+    }
+    // The far halves of seam bridges, at the height of our half that meets them.
+    if (this.beyondDecks.length) {
+      const beyond = new Set(this.beyondDecks.map(d => `${d.x},${d.y}`));
+      for (const d of this.beyondDecks) {
+        if (!d.up) continue;
+        const cx = Math.max(0, Math.min(map.w - 1, d.x)), cz = Math.max(0, Math.min(map.h - 1, d.y));
+        const meet = frame.bridges.find(b => b.spans.some(s => s.cells.includes(cz * map.w + cx)));
+        const yDeck = meet?.deckHeight ?? deckHeightFor(0);
+        const axisX = meet ? meet.axis === 'x' : d.x < 0 || d.x >= map.w;
+        P.bridgeDeck.push(compose(d.x + 0.5, yDeck, d.y + 0.5, 0, 1, 1, 1), deckIntact);
+        const sides = axisX ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+        for (const [dx, dz] of sides) {
+          if (beyond.has(`${d.x + dx},${d.y + dz}`)) continue;
+          P.rail.push(compose(d.x + 0.5 + dx * 0.46, yDeck, d.y + 0.5 + dz * 0.46, axisX ? 0 : Math.PI / 2, 1, 1, 1), railCol);
+        }
       }
     }
     for (const k of BRIDGE_PARTS) P[k].end();

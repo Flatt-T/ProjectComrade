@@ -49,7 +49,7 @@ import {
   compoundsForPlayer, ladderBoard, liveTransfersForPlayer, MmoStoreError,
   openShieldRecordsForPlayer, openTradeOffersForPlayer, regionsForPlayerWorld, shieldBalances,
   signupSignalsForAccount, signupSignalsSharingIp, tradeAuditReport, utcShieldDay,
-  ensureObjectives, listObjectives, worldIdForPlayer, worldPlayersForPlayer,
+  ensureObjectives, listObjectives, worldIdForPlayer, worldMapForPlayer, worldPlayersForPlayer,
 } from './mmo/store.js';
 
 const str = (value: unknown, max = 200): string => (typeof value === 'string' ? value.trim().slice(0, max) : '');
@@ -861,6 +861,20 @@ get('/api/mmo/regions', async (ctx: Ctx) => {
   limit(ctx, 'mmo-regions', 60, 60_000);
   const playerId = await requireMmoPlayer(ctx);
   return { regions: await regionsForPlayerWorld(playerId) };
+});
+
+/**
+ * GET /api/mmo/world/map?region=<id> — THU-2943: the world around the region
+ * the caller is viewing, tile by tile, for the world map and the camera that
+ * pans across region borders. Only tiles where the caller has a presence carry
+ * a region id; the rest is shown as land.
+ */
+get('/api/mmo/world/map', async (ctx: Ctx) => {
+  limit(ctx, 'mmo-world-map', 60, 60_000);
+  const playerId = await requireMmoPlayer(ctx);
+  const regionId = ctx.url.searchParams.get('region') ?? '';
+  if (!/^[0-9a-f-]{36}$/i.test(regionId)) throw badRequest('region must be a region id');
+  return worldMapForPlayer(playerId, regionId);
 });
 
 /**

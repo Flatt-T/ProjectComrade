@@ -226,10 +226,15 @@ export async function fenceRegion(tx: PoolClient, args: {
 export async function assertRegionFence(tx: PoolClient, args: {
   regionId: string; workerId: string; epoch: string | bigint;
 }): Promise<void> {
+  // FOR NO KEY UPDATE: serialises fence holders on this region exactly as FOR
+  // UPDATE would, but does not block the KEY SHARE locks that foreign keys take.
+  // A cross-region transfer row references both regions, so with FOR UPDATE a
+  // source releasing one transfer and the destination landing another could
+  // each hold its own region and wait on the other's (THU-2943: deadlock).
   const { rows } = await tx.query(
     `select region_id from region
       where region_id = $1 and owner_worker_id = $2 and authority_epoch = $3
-        and lease_expires_at > clock_timestamp() for update`,
+        and lease_expires_at > clock_timestamp() for no key update`,
     [args.regionId, args.workerId, args.epoch.toString()]);
   if (rows.length !== 1) {
     throw new MmoStoreError('FENCE_LOST', 'region authority lost');
@@ -240,7 +245,7 @@ export async function assertRegionFence(tx: PoolClient, args: {
 // Journal + outbox
 // ---------------------------------------------------------------------------
 
-export type MmoEventKind = 'command' | 'scheduled' | 'protection' | 'operation' | 'transfer' | 'accrual' | 'world' | 'seam' | 'rules';
+export type MmoEventKind = 'command' | 'scheduled' | 'protection' | 'operation' | 'transfer' | 'accrual' | 'world' | 'seam' | 'rules' | 'visitor';
 
 export interface AppendEventArgs {
   regionId: string; workerId: string; epoch: string | bigint; tick: number | bigint;
@@ -703,6 +708,40 @@ export async function regionsForPlayerWorld(playerId: string, q: Queryable = mmo
      where r.world_id = $2
      order by r.created_at`,
     [playerId, (await worldIdForPlayer(playerId, q)) ?? ''])).rows;
+}
+
+/**
+ * THU-2943 world map: the tiles within `radius` of a region's tile, each with
+ * whether the player has a presence there (their settlement, or forces that
+ * crossed into or out of it). Region ids are returned only for tiles with a
+ * presence, the only ones the player's camera can enter; elsewhere the map
+ * shows land, not regions.
+ */
+export async function worldMapForPlayer(playerId: string, regionId: string, radius = 4, q: Queryable = mmoDb()): Promise<{
+  here: { x: number; y: number; kind: string } | null;
+  tiles: { x: number; y: number; kind: string; regionId: string | null; home: boolean; present: boolean }[];
+}> {
+  const worldId = await worldIdForPlayer(playerId, q);
+  if (!worldId) return { here: null, tiles: [] };
+  const here = (await q.query<{ tile_x: number; tile_y: number; kind: string }>(
+    'select tile_x, tile_y, kind from world_tile where region_id = $1 and world_id = $2', [regionId, worldId])).rows[0];
+  if (!here) return { here: null, tiles: [] };
+  const rows = (await q.query<{ region_id: string; tile_x: number; tile_y: number; kind: string; home: boolean; present: boolean }>(
+    `select t.region_id, t.tile_x, t.tile_y, t.kind,
+       exists(select 1 from settlement s where s.region_id = t.region_id and s.player_id = $2::uuid) as home,
+       exists(select 1 from settlement s where s.region_id = t.region_id and s.player_id = $2::uuid)
+         or exists(select 1 from region_transfer x where x.payload->>'ownerPid' = $2::text and x.state = 'COMPLETED'
+                     and (x.dest_region_id = t.region_id or x.source_region_id = t.region_id)) as present
+     from world_tile t
+     where t.world_id = $1 and abs(t.tile_x - $3) <= $5 and abs(t.tile_y - $4) <= $5
+     order by t.tile_y, t.tile_x`, [worldId, playerId, here.tile_x, here.tile_y, radius])).rows;
+  return {
+    here: { x: here.tile_x, y: here.tile_y, kind: here.kind },
+    tiles: rows.map(r => ({
+      x: r.tile_x, y: r.tile_y, kind: r.kind, home: r.home, present: r.present || r.region_id === regionId,
+      regionId: r.present || r.region_id === regionId ? r.region_id : null,
+    })),
+  };
 }
 
 /** Live transfers owned by a player (any leg of the crossing) — powers the

@@ -9,13 +9,15 @@ import {
 } from '../../../packages/fusion/src/index';
 import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
 import { BRIDGE_V1, bridgeQuote } from '../../../packages/fusion/src/bridges';
+import { worldTerrainAt } from '../../../packages/fusion/src/worldgen';
+import { materials } from '../../../packages/fusion/src/art/terrain';
 import { type ViewControl, createBattleView, preferredView, savePreferredView, webglAvailable } from './view3d';
 import { MmoConnection, PersistentSession, SnapshotState } from './mmo';
 import { MASHUP_SLOT_IDS, mmoEntityId } from '@comrade/contracts';
 import type {
   BarterItem, Loadout, MmoAwayReport, MmoNotification, MmoNotificationKind, MmoNotificationPrefs, MmoNotifyChannel,
 } from '@comrade/contracts';
-import { api } from './api';
+import { api, type MmoWorldMapResponse } from './api';
 import type {
   MmoAllianceResponse, MmoLadderResponse, MmoLoadoutCatalogue, MmoObjectivesResponse, MmoPlayersResponse,
   MmoProtectionResponse, MmoTradeOffersResponse, MmoTransfersResponse,
@@ -75,10 +77,109 @@ function doctrineLines(d: SectDoctrine): string[] {
   return out;
 }
 
-export default function PersistentWorld({ regionId, settled = true, onExit }: { regionId: string; settled?: boolean; onExit: () => void }) {
+type Edge = 'north' | 'south' | 'east' | 'west';
+const STEP: Record<Edge, [number, number]> = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0] };
+/** THU-2943: how far (cells) the camera may look past a seamless region's edge, and where it crosses over. */
+const OVERSCAN = 10, CROSS_AT = 4;
+/** World map: tiles shown each side of the current one, canvas size, and sampling stride (cells). */
+const WORLD_MAP_R = 3, WORLD_MAP_PX = 336, WORLD_MAP_SAMPLES = 24;
+
+export default function PersistentWorld({ regionId, settled = true, onExit, at, onTravel }: {
+  regionId: string; settled?: boolean; onExit: () => void;
+  /** THU-2943: where to centre the camera on entry (cells), when arriving from a neighbouring region. */
+  at?: { x: number; y: number };
+  /** THU-2943: move the view to another region of the one continuous world. */
+  onTravel?: (regionId: string, at: { x: number; y: number }) => void;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const minimap = useRef<HTMLCanvasElement>(null);
   const stage = useRef<HTMLDivElement>(null);
+  // THU-2943 one continuous world: the tiles around this region, the camera
+  // crossing into neighbours where the player has forces, and following units
+  // that were ordered across a frontier.
+  const [worldMap, setWorldMap] = useState<MmoWorldMapResponse | null>(null);
+  const worldMapRef = useRef<MmoWorldMapResponse | null>(null);
+  const [showMap, setShowMap] = useState(false);
+  const worldCanvas = useRef<HTMLCanvasElement>(null);
+  const travelling = useRef(false);
+  const entryAt = useRef(at);
+  const follow = useRef<{ edge: Edge; to: { x: number; y: number }; transferIds: string[]; until: number } | null>(null);
+  const lastSeam = useRef<{ edge: Edge; to: { x: number; y: number } } | null>(null);
+  const loadWorldMap = () => api.mmoWorldMap(regionId).then(m => { worldMapRef.current = m; setWorldMap(m); return m; }).catch(() => null);
+  const neighbourTile = (edge: Edge) => {
+    const m = worldMapRef.current;
+    if (!m?.here) return undefined;
+    const [dx, dy] = STEP[edge];
+    return m.tiles.find(t => t.x === m.here!.x + dx && t.y === m.here!.y + dy);
+  };
+  // World map: terrain from the shared world field (cached per centre tile),
+  // presence outlines, home star and the camera's view, redrawn while open.
+  const mapTerrain = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
+  useEffect(() => {
+    if (!showMap) return;
+    const draw = () => {
+      const cv = worldCanvas.current, r = rig.current, m = worldMapRef.current;
+      const ctx = cv?.getContext('2d');
+      if (!cv || !ctx || !r || !m?.here) return;
+      const N = WORLD_MAP_R * 2 + 1, T = WORLD_MAP_PX / N;
+      const spec = r.game.worldgenSpec;
+      const { w, h } = r.game.map;
+      const key = `${m.here.x},${m.here.y},${spec?.world ? 1 : 0}`;
+      if (mapTerrain.current?.key !== key) {
+        const off = document.createElement('canvas');
+        off.width = off.height = WORLD_MAP_PX;
+        const o = off.getContext('2d')!;
+        o.fillStyle = '#0d1418'; o.fillRect(0, 0, WORLD_MAP_PX, WORLD_MAP_PX);
+        const mats = materials(r.game.pack);
+        const stride = Math.max(1, Math.round(w / WORLD_MAP_SAMPLES));
+        const sx = Math.ceil(w / stride), sy = Math.ceil(h / stride);
+        for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+          const tx = m.here.x + i - WORLD_MAP_R, ty = m.here.y + j - WORLD_MAP_R;
+          if (!spec?.world) continue; // an island region: only the tile grid below
+          for (let b = 0; b < sy; b++) for (let a = 0; a < sx; a++) {
+            const t = worldTerrainAt(r.game.pack, spec, tx * w + a * stride, ty * h + b * stride);
+            const [cr, cg, cb] = mats[t]?.base ?? [80, 90, 70];
+            o.fillStyle = `rgb(${cr},${cg},${cb})`;
+            o.fillRect(i * T + (a * T) / sx, j * T + (b * T) / sy, T / sx + 0.6, T / sy + 0.6);
+          }
+        }
+        mapTerrain.current = { key, canvas: off };
+      }
+      ctx.drawImage(mapTerrain.current.canvas, 0, 0);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const tx = m.here.x + i - WORLD_MAP_R, ty = m.here.y + j - WORLD_MAP_R;
+        const t = m.tiles.find(q => q.x === tx && q.y === ty);
+        // Dim everything the player has no forces in; uncharted land dimmer still.
+        if (!t?.regionId) { ctx.fillStyle = t ? 'rgba(8,12,16,0.3)' : 'rgba(8,12,16,0.5)'; ctx.fillRect(i * T, j * T, T, T); }
+        if (t?.kind === 'legacy') { ctx.fillStyle = 'rgba(70,90,110,0.55)'; ctx.fillRect(i * T + 4, j * T + 4, T - 8, T - 8); }
+        if (t?.regionId && !(tx === m.here.x && ty === m.here.y)) {
+          ctx.strokeStyle = '#7dff7a'; ctx.lineWidth = 1.5; ctx.strokeRect(i * T + 1, j * T + 1, T - 2, T - 2);
+        }
+        if (t?.home) { ctx.fillStyle = '#ffd24a'; ctx.font = `${Math.round(T / 3)}px sans-serif`; ctx.fillText('\u2605', i * T + 3, j * T + T / 3); }
+      }
+      // The camera's view on the current tile.
+      const c = canvas.current;
+      if (c) {
+        const k = [r.renderer.screenToCell(0, 0), r.renderer.screenToCell(c.width, c.height),
+          r.renderer.screenToCell(c.width, 0), r.renderer.screenToCell(0, c.height)];
+        const xs = k.map(p => p.x), ys = k.map(p => p.y);
+        const ox = WORLD_MAP_R * T, oy = WORLD_MAP_R * T;
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+        ctx.strokeRect(ox + (Math.min(...xs) / w) * T, oy + (Math.min(...ys) / h) * T,
+          ((Math.max(...xs) - Math.min(...xs)) / w) * T, ((Math.max(...ys) - Math.min(...ys)) / h) * T);
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.setLineDash([3, 3]); ctx.strokeRect(ox + 0.5, oy + 0.5, T - 1, T - 1); ctx.setLineDash([]);
+      }
+    };
+    draw();
+    const timer = window.setInterval(draw, 500);
+    return () => window.clearInterval(timer);
+  }, [showMap, worldMap]);
+
+  const travel = (to: string, cell: { x: number; y: number }) => {
+    if (travelling.current || !onTravel || to === regionId) return;
+    travelling.current = true;
+    onTravel(to, { x: Math.round(cell.x), y: Math.round(cell.y) });
+  };
   const rig = useRef<{ game: Game; session: PersistentSession; renderer: FusionRenderer } | null>(null);
   const connRef = useRef<MmoConnection | null>(null);
   const mode = useRef<Mode>('normal');
@@ -170,22 +271,26 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
     let renderer: FusionRenderer | null = null;
     let session: PersistentSession | null = null;
     let raf = 0;
-    let uiTimer = 0, mmTimer = 0;
+    // The frontier hint shows once each time the view crosses an edge, never over order feedback.
+    let uiTimer = 0, mmTimer = 0, frontierEdge: Edge | null = null;
     let last = performance.now();
     let slot = 0;
 
-    const flash = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(''), 4000); };
+    // Each notice clears only itself, so an older timer never wipes a newer message.
+    const flash = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(cur => (cur === text ? '' : cur)), 4000); };
 
     const conn = new MmoConnection({
       onWelcome: info => {
         connRef.current = conn;
         if (info.slot !== null) slot = info.slot;
         else { rosteredRef.current = false; setNeedSettle(true); } // rostered nowhere yet — settle (or rejoin) first
-        conn.command({ t: 'engineerConsentList' }); // recover consent state on (re)connect
       },
       onSnapshot: header => {
         const state = header.state as SnapshotState | undefined;
         if (!state?.snapshot) { flash('Region snapshot unavailable'); return; }
+        // Recover consent state on (re)connect. Only now is the authority epoch
+        // known; sent earlier, the command is refused as STALE_EPOCH.
+        conn.command({ t: 'engineerConsentList' });
         try {
           game = restoreGame(state.snapshot, registryPacks());
         } catch { flash('Could not restore region state'); return; }
@@ -204,7 +309,15 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         // external driver can translate map cells to screen coordinates. The beta
         // contract already accepts modified clients, so this grants nothing new.
         (window as unknown as { __comradeWorld?: unknown }).__comradeWorld = rig.current;
-        const start = game.mapPreset.starts[slot] ?? { x: game.map.w >> 1, y: game.map.h >> 1 };
+        // Open on the player's own base (a settlement need not sit on a preset
+        // start cell), else the preset start, else the map centre.
+        const own = [...game.entities.values()].filter(e => e.owner === slot && e.hp > 0 && !e.carriedBy);
+        const anchor = own.find(e => e.kind === 'structure') ?? own[0];
+        const start = entryAt.current
+          ?? (anchor ? { x: Math.floor(anchor.x / 256), y: Math.floor(anchor.y / 256) } : undefined)
+          ?? game.mapPreset.starts[slot] ?? { x: game.map.w >> 1, y: game.map.h >> 1 };
+        entryAt.current = undefined; // a later resync keeps the default centring
+        if (game.worldgenSpec?.world) renderer.overscan = OVERSCAN;
         renderer.centerOn(start.x, start.y);
         // PW31: anchor the render-delay tracker to the snapshot's authoritative
         // tick/epoch and route divergence through one debounced resnapshot.
@@ -242,12 +355,24 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         // PW28+: legacy regions refuse new settlements once a universal region
         // exists — re-enter so the server routes us to the right one.
         if (r?.reason === 'REGION_RETIRED') { window.location.assign('/world'); return; }
+        // THU-2943: units ordered across a frontier — follow them over once they arrive.
+        const moved = (result as { moved?: { transferId: string }[] } | undefined)?.moved;
+        if (status === 'applied' && Array.isArray(moved) && moved.length && lastSeam.current) {
+          // Slow infantry on a long march can take minutes to reach the frontier.
+          follow.current = { ...lastSeam.current, transferIds: moved.map(m => m.transferId), until: Date.now() + 600_000 };
+        }
+        if (r?.reason === 'BRIDGE_OUT') { flash('The bridge is down on the far side — rebuild it before crossing'); return; }
+        if (r?.reason === 'NO_ROUTE') { flash('No way across from here — those units cannot reach that stretch of frontier'); return; }
+        const noRoute = (result as { noRoute?: number } | undefined)?.noRoute;
+        if (status === 'applied' && noRoute) flash(`${noRoute} unit${noRoute === 1 ? '' : 's'} cannot reach that crossing and stayed behind`);
+        // 'received' and 'committed_pending_application' are interim acks; the
+        // applied result (or an outright rejection) follows and decides.
+        if (status === 'received' || status === 'committed_pending_application') return;
         if (status !== 'applied' || r?.accepted === false) flash(`Order rejected${r?.reason ? `: ${r.reason}` : ''}`);
       },
       onError: (code, message) => flash(`${code}: ${message}`),
       onStatus: connected => {
         setUi(u => u ? { ...u, connected } : { tick: 0, credits: 0, storage: 0, powerGen: 0, powerUse: 0, options: {}, costs: {}, selection: null, status: connected ? '' : 'Reconnecting…', connected, slot, supers: [], recovering: false });
-        if (connected) connRef.current?.command({ t: 'engineerConsentList' });
       },
     });
     conn.subscribe(regionId);
@@ -324,6 +449,27 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
     };
     loadWorld();
     const worldTimer = window.setInterval(loadWorld, 15_000);
+    void loadWorldMap();
+    const mapTimer = window.setInterval(() => void loadWorldMap(), 30_000);
+    const followTimer = window.setInterval(() => {
+      const f = follow.current;
+      if (!f) return;
+      if (Date.now() > f.until) { follow.current = null; return; }
+      void api.mmoTransfers().then(async live => {
+        setTransfers(live);
+        if (follow.current !== f || live.transfers.some(t => f.transferIds.includes(t.transferId))) return;
+        follow.current = null;
+        await loadWorldMap();
+        const n = neighbourTile(f.edge), r = rig.current;
+        if (!n?.regionId || !r) { flash('Your units have crossed the frontier'); return; }
+        // Follow only while the player is still watching that frontier.
+        const c = r.renderer.screenToCell(canvas.current!.width / 2, canvas.current!.height / 2);
+        const { w, h } = r.game.map;
+        const d = f.edge === 'west' ? c.x : f.edge === 'east' ? w - 1 - c.x : f.edge === 'north' ? c.y : h - 1 - c.y;
+        if (d <= 24) travel(n.regionId, f.to);
+        else flash('Your units have crossed the frontier — pan over to follow them');
+      }).catch(() => undefined);
+    }, 2_500);
 
     const resize = () => {
       const el = stage.current!, c = canvas.current!;
@@ -354,7 +500,9 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         // PW11: the journaled join lands on the sim stream; once our durable pid
         // owns a slot, adopt it for orders, fog-of-war and the HUD.
         const mine = conn.playerId ? sim.players.findIndex(pl => pl.pid === conn.playerId) : -1;
-        if (mine >= 0 && r.session.slot !== mine) {
+        // The first settler of an empty region lands in slot 0, the session's
+        // default, so adoption keys on not yet being rostered as well.
+        if (mine >= 0 && (r.session.slot !== mine || !rosteredRef.current)) {
           r.session.setSlot(mine); r.renderer.viewer = mine; slot = mine;
           rosteredRef.current = true;
           setNeedSettle(false);
@@ -369,13 +517,35 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
         if (keys.current.has('ArrowRight') || p.inside && !p.down && p.x > c.width - 14) dx += speed;
         if (keys.current.has('ArrowUp') || p.inside && !p.down && p.y < 14) dy -= speed;
         if (keys.current.has('ArrowDown') || p.inside && !p.down && p.y > c.height - 14) dy += speed;
+        if (r.game.worldgenSpec?.world && r.renderer.overscan !== OVERSCAN) { r.renderer.overscan = OVERSCAN; r.renderer.clampCamera(); }
         if (dx || dy) { r.renderer.camera.x += dx; r.renderer.camera.y += dy; r.renderer.clampCamera(); }
+        // THU-2943: the camera carries on into the neighbouring region where the
+        // player has forces; elsewhere it looks over the frontier and stops.
+        if (r.game.worldgenSpec?.world && !travelling.current) {
+          const cc = r.renderer.screenToCell(c.width / 2, c.height / 2);
+          const { w, h } = r.game.map;
+          const edge: Edge | null = cc.x < -CROSS_AT ? 'west' : cc.x > w - 1 + CROSS_AT ? 'east'
+            : cc.y < -CROSS_AT ? 'north' : cc.y > h - 1 + CROSS_AT ? 'south' : null;
+          if (edge) {
+            const n = neighbourTile(edge);
+            if (n?.regionId) {
+              travel(n.regionId, {
+                x: edge === 'east' ? cc.x - w : edge === 'west' ? cc.x + w : cc.x,
+                y: edge === 'south' ? cc.y - h : edge === 'north' ? cc.y + h : cc.y,
+              });
+            } else if (frontierEdge !== edge) {
+              frontierEdge = edge;
+              flash(worldMapRef.current?.here && !n ? 'The edge of the known world' : 'Beyond the frontier — send units across to see further');
+            }
+          } else frontierEdge = null;
+        }
         if (mode.current === 'place' && placing.current) {
           const def = r.game.pack.structures[placing.current];
           const cell = r.renderer.screenToCell(p.x, p.y);
           r.renderer.ghost = { item: placing.current, x: cell.x - ((def.w - 1) >> 1), y: cell.y - ((def.h - 1) >> 1) };
         } else r.renderer.ghost = null;
         for (const id of [...r.renderer.selected]) { const e = r.game.entities.get(id); if (!e || e.hp <= 0) r.renderer.selected.delete(id); }
+        if (r.renderer.beyondDecks !== borderDecks) r.renderer.beyondDecks = borderDecks;
         r.renderer.draw(alpha);
         drawBorderContacts(r.renderer);
         if (now - mmTimer > 200 && minimap.current) { mmTimer = now; r.renderer.drawMinimap(minimap.current, false); }
@@ -431,13 +601,30 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
     // THU-2943: units just across this region's borders (server-filtered to
     // frontiers the player is standing at), drawn past the map edge.
     let borderUnits: { x: number; y: number; kind: string; relation: string; color: string; hpFrac: number }[] = [];
-    const offBorder = conn.on(m => { if (m.type === 'borderView' && m.regionId === regionId) borderUnits = m.units; });
+    // THU-2943 seam bridges: the far half of each bridge, in its live state.
+    let borderDecks: { x: number; y: number; up: boolean }[] = [];
+    const offBorder = conn.on(m => {
+      if (m.type === 'borderView' && m.regionId === regionId) { borderUnits = m.units; borderDecks = m.decks ?? []; }
+    });
     const drawBorderContacts = (view: FusionRenderer) => {
-      if (!borderUnits.length || !canvas.current) return;
+      if ((!borderUnits.length && !borderDecks.length) || !canvas.current) return;
       const ctx = canvas.current.getContext('2d');
       if (!ctx) return;
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (const d of borderDecks) {
+        const a = view.toScreen(d.x * 256, d.y * 256), b = view.toScreen((d.x + 1) * 256, (d.y + 1) * 256);
+        const s = Math.max(2, Math.hypot(b.x - a.x, b.y - a.y) / Math.SQRT2);
+        const p = view.toScreen((d.x + 0.5) * 256, (d.y + 0.5) * 256);
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = d.up ? '#8f8676' : 'rgba(70,40,28,0.7)';
+        ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+        if (!d.up) {
+          ctx.strokeStyle = '#ff5a4a'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(p.x - s / 3, p.y - s / 3); ctx.lineTo(p.x + s / 3, p.y + s / 3);
+          ctx.moveTo(p.x + s / 3, p.y - s / 3); ctx.lineTo(p.x - s / 3, p.y + s / 3); ctx.stroke();
+        }
+      }
       for (const u of borderUnits) {
         const p = view.toScreen(u.x * 256, u.y * 256);
         const r0 = u.kind === 'structure' ? 9 : u.kind === 'infantry' ? 4 : 6;
@@ -476,6 +663,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
       offNotes();
       window.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup);
       offBorder();
+      window.clearInterval(mapTimer); window.clearInterval(followTimer);
       session?.dispose(); conn.close(); rig.current = null;
       viewCtl.current?.dispose(); viewCtl.current = null;
       window.clearInterval(protTimer);
@@ -892,12 +1080,13 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
     // on across it. The server resolves what lies beyond from the world layout;
     // players never pick (or see) a region.
     const { w: mw, h: mh } = game.map;
-    const edge = cell.x <= 0 ? 'west' : cell.x >= mw - 1 ? 'east' : cell.y <= 0 ? 'north' : cell.y >= mh - 1 ? 'south' : null;
+    const edge: Edge | null = cell.x <= 0 ? 'west' : cell.x >= mw - 1 ? 'east' : cell.y <= 0 ? 'north' : cell.y >= mh - 1 ? 'south' : null;
     if (edge && units.length) {
       const along = edge === 'west' || edge === 'east' ? Math.max(0, Math.min(mh - 1, cell.y)) : Math.max(0, Math.min(mw - 1, cell.x));
       // Carry on a few cells past the seam on the far side.
       const onward = edge === 'east' ? { toX: 4, toY: along } : edge === 'west' ? { toX: mw - 5, toY: along }
         : edge === 'south' ? { toX: along, toY: 4 } : { toX: along, toY: mh - 5 };
+      lastSeam.current = { edge, to: { x: onward.toX, y: onward.toY } };
       connRef.current?.command({ t: 'seamMove', entityIds: units.map(u => mmoEntityId(regionId, u.id)), edge, along, ...onward });
       flashNotice('Moving on across the frontier…');
       mark('#7dff7a'); return;
@@ -1025,10 +1214,34 @@ export default function PersistentWorld({ regionId, settled = true, onExit }: { 
           title={gl ? 'Switch between the 2D and 3D world view (F3). In 3D: [ and ] rotate, backslash resets north.' : '3D needs WebGL2, which this browser has not enabled'}>
           {view3d ? '3D' : '2D'}
         </button>
+        <button className={`notify-bell${showMap ? ' on' : ''}`} onClick={() => { setShowMap(v => !v); void loadWorldMap(); }} title="World map">
+          {'🗺'}
+        </button>
         <button className="notify-bell" onClick={() => setShowTransfer(v => !v)} title="Units crossing the frontier">
           {'\u27A1'}{transfers && transfers.transfers.length ? ' •' : ''}
         </button>
       </div>
+      {showMap && <div className="notes-panel world-map-panel">
+        <div className="notes-head"><b>World map</b>
+          <span className="notes-prefs">{worldMap?.here ? 'One continuous world' : '…'}</span>
+        </div>
+        <canvas ref={worldCanvas} className="world-map" width={WORLD_MAP_PX} height={WORLD_MAP_PX}
+          onClick={ev => {
+            const m = worldMapRef.current, r = rig.current;
+            if (!m?.here || !r) return;
+            const rect = ev.currentTarget.getBoundingClientRect();
+            const px = ((ev.clientX - rect.left) / rect.width) * WORLD_MAP_PX, py = ((ev.clientY - rect.top) / rect.height) * WORLD_MAP_PX;
+            const tile = WORLD_MAP_PX / (WORLD_MAP_R * 2 + 1);
+            const tx = m.here.x + Math.floor(px / tile) - WORLD_MAP_R, ty = m.here.y + Math.floor(py / tile) - WORLD_MAP_R;
+            const fx = (px % tile) / tile, fy = (py % tile) / tile;
+            const cell = { x: fx * r.game.map.w, y: fy * r.game.map.h };
+            if (tx === m.here.x && ty === m.here.y) { r.renderer.centerOn(Math.floor(cell.x), Math.floor(cell.y)); return; }
+            const t = m.tiles.find(q => q.x === tx && q.y === ty);
+            if (t?.regionId) travel(t.regionId, cell);
+            else flashNotice(t ? 'You have no forces there yet — march units across a frontier to reach it' : 'Uncharted wilderness');
+          }} />
+        <div className="notes-empty">Bright: lands you hold forces in (click to go there). ★ home. Dim: the rest of the world.</div>
+      </div>}
       {showShield && <div className="notes-panel">
         <div className="notes-head"><b>Compound shield</b>
           <span className="notes-prefs">{prot

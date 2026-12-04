@@ -908,7 +908,9 @@ export type MmoServerMessage =
   | MmoObservationMessage
   | MmoNotificationMessage
   /** THU-2943: units just across this region's borders, in this region's cells. */
-  | { protocol: typeof MMO_PROTOCOL; type: 'borderView'; regionId: string; units: { x: number; y: number; type: string; kind: string; relation: 'own' | 'ally' | 'other'; color: string; hpFrac: number }[] }
+  | { protocol: typeof MMO_PROTOCOL; type: 'borderView'; regionId: string; units: { x: number; y: number; type: string; kind: string; relation: 'own' | 'ally' | 'other'; color: string; hpFrac: number }[];
+      /** THU-2943 seam bridges: the neighbours' deck cells near the border, and whether each span is up. */
+      decks?: { x: number; y: number; up: boolean }[] }
   | { protocol: typeof MMO_PROTOCOL; type: 'error'; code: string; message: string };
 
 // ---------------------------------------------------------------------------
@@ -1074,6 +1076,7 @@ export const MMO_EVENT_KINDS = [
   'world',              // world-level fact (site capture, salvage, ladder, objective)
   'seam',               // shots fired across a region seam, applied by the target region (THU-2943)
   'rules',              // a rules section adopted by a live region at one exact tick (THU-2944 economy)
+  'visitor',            // a crossing's owner joins the destination roster with no base (THU-2943)
 ] as const;
 export type MmoEventKind = (typeof MMO_EVENT_KINDS)[number];
 

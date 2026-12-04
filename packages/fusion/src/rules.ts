@@ -335,7 +335,15 @@ export interface MapElevation {
  * endpoints. Horizontal when y1 === y2, vertical when x1 === x2. Cells strictly
  * between the endpoints become the deck; `width` cells wide (default 2).
  */
-export interface MapBridgeDef { x1: number; y1: number; x2: number; y2: number; width?: number }
+export interface MapBridgeDef {
+  x1: number; y1: number; x2: number; y2: number; width?: number;
+  /**
+   * THU-2943 seam bridge: this def is one region's half of a bridge that spans
+   * a region seam. Its deck runs out to the named map edge (one end lies in
+   * the neighbouring region), so only that edge may carry deck cells.
+   */
+  seam?: 'north' | 'south' | 'east' | 'west';
+}
 
 export interface MapPreset {
   id: string;

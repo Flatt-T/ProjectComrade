@@ -125,6 +125,7 @@ export class RegionService {
       // are undiagnosable.
       log: this.opts.log ?? this.log,
       liveSubscribers: this.opts.liveSubscribers ?? (rid => this.hasSubscribers(rid) || this.seamHeld(rid)),
+      peerGame: rid => this.liveRegion(rid)?.game,
       worldHandler: this.opts.worldHandler ?? createWorldHandler(this.opts.rules ?? PERSISTENT_RULES_V1),
     });
     const entry: RunnerEntry = { runner, workerId, startedAt: Date.now(), restarts: existing?.restarts ?? 0, nextRestartAt: 0 };
@@ -290,6 +291,8 @@ export class RegionService {
    * PW22 wake poller: quiescent regions have no runner to claim their due jobs, so
    * the service scans for scheduled work inside the look-ahead window and ensures
    * those regions awake. Logins and commands wake through ensure() directly.
+   * THU-2943: likewise a region with units released towards it — only a live
+   * runner lands them, and nobody need be watching the far side of a frontier.
    */
   start(): void {
     if (this.wakeTimer) return;
@@ -298,7 +301,11 @@ export class RegionService {
         `select distinct j.region_id from scheduled_job j
            join region r on r.region_id = j.region_id
           where j.state = 'pending' and r.lifecycle = 'quiescent'
-            and j.due_at_ms <= $1`,
+            and j.due_at_ms <= $1
+         union
+         select distinct t.dest_region_id from region_transfer t
+           join region r on r.region_id = t.dest_region_id
+          where t.state = 'SOURCE_RELEASED' and r.lifecycle <> 'failed'`,
         [Date.now() + PERSISTENT_RULES_V1.hibernateInboundLookaheadMs])
         .then(rows => {
           for (const row of rows) void this.ensure(row.region_id).catch(() => undefined);

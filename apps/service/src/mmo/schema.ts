@@ -814,4 +814,18 @@ export const MMO_MIGRATIONS: { version: number; name: string; sql: string }[] = 
         ('command', 'scheduled', 'protection', 'operation', 'transfer', 'accrual', 'world', 'seam', 'rules'));
     `,
   },
+  {
+    version: 26,
+    name: 'visitor roster journal kind',
+    sql: `
+    -- THU-2943: units crossing into a region their player has never been to
+    -- need that player on the region's roster first. The destination journals
+    -- one 'visitor' event (a join with no base, no units and no credits) and
+    -- lands the crossing on a later pass.
+    alter table region_event drop constraint region_event_event_kind_check;
+    alter table region_event add constraint region_event_event_kind_check
+      check (event_kind in
+        ('command', 'scheduled', 'protection', 'operation', 'transfer', 'accrual', 'world', 'seam', 'rules', 'visitor'));
+    `,
+  },
 ];

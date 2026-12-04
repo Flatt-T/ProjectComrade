@@ -183,6 +183,7 @@ export const api = {
   mmoPlayers: () => get<MmoPlayersResponse>('/api/mmo/players'),
   mmoRegions: () => get<MmoRegionsResponse>('/api/mmo/regions'),
   mmoTransfers: () => get<MmoTransfersResponse>('/api/mmo/transfers'),
+  mmoWorldMap: (regionId: string) => get<MmoWorldMapResponse>(`/api/mmo/world/map?region=${encodeURIComponent(regionId)}`),
   mmoAlliance: () => get<MmoAllianceResponse>('/api/mmo/alliance'),
   mmoObjectives: () => get<MmoObjectivesResponse>('/api/mmo/objectives'),
   mmoLadder: (board: 'player' | 'alliance' = 'player', period: '30d' | 'all' = '30d') =>
@@ -232,6 +233,12 @@ export interface MmoRegionRow {
   players: number;
 }
 export interface MmoRegionsResponse { regions: MmoRegionRow[] }
+
+/** THU-2943: tiles of the continuous world around a region; region ids only where the player has forces. */
+export interface MmoWorldMapResponse {
+  here: { x: number; y: number; kind: string } | null;
+  tiles: { x: number; y: number; kind: string; regionId: string | null; home: boolean; present: boolean }[];
+}
 
 export interface MmoTransferRow {
   transferId: string;

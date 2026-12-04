@@ -103,9 +103,24 @@ export class FusionRenderer {
     this.clampCamera();
   }
 
+  /**
+   * THU-2943: cells the view centre may travel past the map edge (0 = none).
+   * The seamless world sets it so the camera can look into the neighbouring
+   * land, and cross into it, instead of stopping at a region border.
+   */
+  overscan = 0;
+  /** THU-2943 seam bridges: far-half deck cells past the edges (drawn by the world screen's overlay in 2D). */
+  beyondDecks: readonly { x: number; y: number; up: boolean }[] = [];
+
   clampCamera() {
     const size = this.worldSize();
     const vw = this.canvas.width / this.camera.zoom, vh = this.canvas.height / this.camera.zoom;
+    if (this.overscan > 0) {
+      const ex = this.overscan * this.view.tileW, ey = this.overscan * (this.iso ? this.view.tileW : this.view.tileH);
+      this.camera.x = Math.max(-vw / 2 - ex, Math.min(size.w - vw / 2 + ex, this.camera.x));
+      this.camera.y = Math.max(-vh / 2 - ey, Math.min(size.h - vh / 2 + ey, this.camera.y));
+      return;
+    }
     this.camera.x = Math.max(-vw * 0.25, Math.min(size.w - vw * 0.75, this.camera.x));
     this.camera.y = Math.max(-vh * 0.25, Math.min(size.h - vh * 0.75, this.camera.y));
   }

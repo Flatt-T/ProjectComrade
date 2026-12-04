@@ -56,6 +56,12 @@ export interface WorldgenSpec {
    * regions meet with matching terrain. Absent on every earlier spec.
    */
   world?: { seed: number; ox: number; oy: number };
+  /**
+   * THU-2943 seam bridges: up to this many bridges per region seam, found in
+   * the shared world field so both regions of a seam lay matching halves.
+   * Absent on every earlier spec, which therefore regenerates unchanged.
+   */
+  seamBridges?: number;
 }
 
 /** Tunable profile section (contracts `MmoRulesProfile.worldgen`). */
@@ -157,7 +163,9 @@ export function worldgenSpecFor(pack: RulePack, tuning: WorldgenTuning, seed: nu
  * ends. Picked in a seeded order, at least 12 cells apart, fully inside the
  * region (the first implementation forbids cross-region bridges).
  */
-export function findBridgeCrossings(pack: RulePack, map: MapData, count: number, rng: Rng): NonNullable<MapPreset['bridges']> {
+export function findBridgeCrossings(
+  pack: RulePack, map: MapData, count: number, rng: Rng, avoid: { x: number; y: number }[] = [],
+): NonNullable<MapPreset['bridges']> {
   const { w, h } = map;
   const land = (x: number, y: number) => x >= 1 && y >= 1 && x < w - 1 && y < h - 1
     && passable(pack, map, y * w + x, 'vehicle') && !isWater(pack, map, y * w + x);
@@ -190,9 +198,82 @@ export function findBridgeCrossings(pack: RulePack, map: MapData, count: number,
     if (picked.length >= count) break;
     const cx = (f.x1 + f.x2) / 2, cy = (f.y1 + f.y2) / 2;
     if (picked.some(p => Math.hypot((p.x1 + p.x2) / 2 - cx, (p.y1 + p.y2) / 2 - cy) < 12)) continue;
+    if (avoid.some(p => Math.hypot(p.x - cx, p.y - cy) < 12)) continue;
     picked.push(f);
   }
   return picked;
+}
+
+type SeamEdge = 'north' | 'south' | 'east' | 'west';
+/** Lanes this far from a region corner never carry a seam bridge, so halves on two edges cannot meet. */
+const SEAM_BRIDGE_CORNER = 12;
+
+/**
+ * THU-2943 seam bridges. Straight two-lane crossings whose water run straddles
+ * a region seam, found in the shared world field alone, so the two regions of
+ * a seam find exactly the same crossings. Each region lays only its own half:
+ * from its bank out to the seam edge (`seam` on the def). The halves are two
+ * bridges with one authority each; a crossing between them is a seam transfer
+ * that the far region admits only onto its own intact half.
+ */
+export function seamBridgeDefs(pack: RulePack, spec: WorldgenSpec): NonNullable<MapPreset['bridges']> {
+  const world = spec.world;
+  const n = spec.seamBridges ?? 0;
+  if (!world || n <= 0) return [];
+  const W = spec.width, H = spec.height;
+  const memo = new Map<number, number>();
+  const T = (gx: number, gy: number) => {
+    const key = gx * 0x10000 + gy;
+    let t = memo.get(key);
+    if (t === undefined) { t = worldTerrainAt(pack, spec, gx, gy); memo.set(key, t); }
+    return pack.terrains[t];
+  };
+  const land = (gx: number, gy: number) => { const t = T(gx, gy); return !t.water && t.vehicle && t.foot; };
+  const water = (gx: number, gy: number) => !!T(gx, gy).water;
+  const out: NonNullable<MapPreset['bridges']> = [];
+  const edges: SeamEdge[] = ['north', 'east', 'south', 'west'];
+  for (const edge of edges) {
+    const vertical = edge === 'east' || edge === 'west';
+    // Global coordinate of the seam line (first cell of the east/south tile) and of lane 0.
+    const s = edge === 'east' ? world.ox + W : edge === 'west' ? world.ox : edge === 'south' ? world.oy + H : world.oy;
+    const base = vertical ? world.oy : world.ox;
+    const L = vertical ? H : W;
+    const at = (along: number, lane: number): [number, number] => vertical ? [along, base + lane] : [base + lane, along];
+    const found: { a: number; b: number; k: number; key: number }[] = [];
+    for (let a = SEAM_BRIDGE_CORNER; a < L - SEAM_BRIDGE_CORNER - 2; a++) {
+      for (let b = s - 9; b <= s - 2; b++) {
+        let end = -1, ok = true;
+        for (const lane of [a, a + 1]) {
+          if (!land(...at(b - 1, lane)) || !land(...at(b, lane))) { ok = false; break; }
+          let k = b + 1;
+          while (k <= b + 9 && water(...at(k, lane))) k++;
+          const run = k - b - 1;
+          if (run < 2 || run > 8 || k < s + 1 || !land(...at(k, lane)) || !land(...at(k + 1, lane))) { ok = false; break; }
+          if (end >= 0 && end !== k) { ok = false; break; }
+          end = k;
+        }
+        if (!ok) continue;
+        const [kx, ky] = at(s, a);
+        found.push({ a, b, k: end, key: noise(kx, ky, world.seed ^ 0x5ea3b41d) });
+        break; // one crossing per lane pair
+      }
+    }
+    found.sort((p, q) => p.key - q.key || p.a - q.a);
+    const picked: typeof found = [];
+    for (const f of found) {
+      if (picked.length >= n) break;
+      if (picked.some(p => Math.abs(p.a - f.a) < 12)) continue;
+      picked.push(f);
+    }
+    picked.sort((p, q) => p.a - q.a);
+    for (const { a, b, k } of picked) {
+      if (edge === 'east') out.push({ x1: b - world.ox, y1: a, x2: W, y2: a, seam: edge });
+      else if (edge === 'west') out.push({ x1: -1, y1: a, x2: k - world.ox, y2: a, seam: edge });
+      else if (edge === 'south') out.push({ x1: a, y1: b - world.oy, x2: a, y2: H, seam: edge });
+      else out.push({ x1: a, y1: -1, x2: a, y2: k - world.oy, seam: edge });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -531,10 +612,13 @@ export function generateWorldMap(pack: RulePack, spec: WorldgenSpec, seed: numbe
     // shared field so both sides of every seam agree exactly.
     if (useWorld) restoreSeamBand(pack, spec, map);
     let bridgeDefs: NonNullable<MapPreset['bridges']> = [];
-    if (spec.bridges) {
-      bridgeDefs = findBridgeCrossings(pack, map, spec.bridges, new Rng(attemptSeed ^ 0x2b1d9e5));
-      if (bridgeDefs.length) layoutBridges(pack, map, bridgeDefs, `worldgen ${seed.toString(16)}`);
-    }
+    // THU-2943: seam bridge halves come from the shared field (attempt 0 only:
+    // a fallback island has no seams); local crossings keep clear of them.
+    const seamDefs = useWorld ? seamBridgeDefs(pack, spec) : [];
+    const avoid = seamDefs.map(d => ({ x: (Math.max(0, d.x1) + Math.min(spec.width - 1, d.x2)) / 2, y: (Math.max(0, d.y1) + Math.min(spec.height - 1, d.y2)) / 2 }));
+    if (spec.bridges) bridgeDefs = findBridgeCrossings(pack, map, spec.bridges, new Rng(attemptSeed ^ 0x2b1d9e5), avoid);
+    bridgeDefs = [...bridgeDefs, ...seamDefs];
+    if (bridgeDefs.length) layoutBridges(pack, map, bridgeDefs, `worldgen ${seed.toString(16)}`);
 
     const landOk = (i: number) => passable(pack, map, i, 'vehicle');
     const land = components(map, landOk);

@@ -229,8 +229,16 @@ export function layoutBridges(pack: RulePack, map: MapData, defs: NonNullable<Ma
     // deck, ends, approaches and huts keep off the region edge, which is where
     // cross-region departures happen; a bridge there would be a seam bridge,
     // which this world topology does not support.
-    for (const c of [...spans.flatMap(sp => sp.cells), ...ends, ...huts]) {
+    // THU-2943: a seam bridge's half may run its deck onto its own seam edge
+    // (and only that edge); its bank end, approaches and hut still keep off.
+    const deckCells = new Set(spans.flatMap(sp => sp.cells));
+    for (const c of [...deckCells, ...ends, ...huts]) {
       const x = c % w, y = Math.floor(c / w);
+      const onSeam = deckCells.has(c) && (b.seam === 'west' ? x === 0 && y >= 1 && y <= h - 2
+        : b.seam === 'east' ? x === w - 1 && y >= 1 && y <= h - 2
+          : b.seam === 'north' ? y === 0 && x >= 1 && x <= w - 2
+            : b.seam === 'south' ? y === h - 1 && x >= 1 && x <= w - 2 : false);
+      if (onSeam) continue;
       if (x < 1 || y < 1 || x > w - 2 || y > h - 2) throw new Error(`Bridge ${id} on ${label} touches the region edge: cross-region bridges are not authorable (ADR 016)`);
     }
     for (let i = 0; i < w * h; i++) {

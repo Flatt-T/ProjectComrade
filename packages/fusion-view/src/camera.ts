@@ -19,11 +19,11 @@ export const PITCH_MAX = (72 * Math.PI) / 180;
 export const DIST_MIN = 6;
 export const DIST_MAX = 120;
 
-export function clampOrbit(c: OrbitCamera, w: number, h: number): void {
+export function clampOrbit(c: OrbitCamera, w: number, h: number, overscan = 0): void {
   c.pitch = Math.max(PITCH_MIN, Math.min(PITCH_MAX, c.pitch));
   c.dist = Math.max(DIST_MIN, Math.min(DIST_MAX, c.dist));
-  c.tx = Math.max(0, Math.min(w, c.tx));
-  c.tz = Math.max(0, Math.min(h, c.tz));
+  c.tx = Math.max(0 - overscan, Math.min(w + overscan, c.tx)); // 0 - x keeps +0 when x is 0
+  c.tz = Math.max(0 - overscan, Math.min(h + overscan, c.tz));
   c.yaw = ((c.yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
 }
 
