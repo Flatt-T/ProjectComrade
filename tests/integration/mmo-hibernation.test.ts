@@ -9,7 +9,7 @@ import {
   closeMmoDatabase, mmoOne, mmoQuery, resetMmoDatabase,
 } from '../../apps/service/src/mmo/db.js';
 import {
-  acquireRegionLease, latestSnapshot, releaseRegionLease, scheduleJob,
+  acquireRegionLease, createTransfer, latestSnapshot, releaseRegionLease, scheduleJob, transitionTransfer,
 } from '../../apps/service/src/mmo/store.js';
 import { RegionRunner } from '../../apps/service/src/mmo/runner.js';
 import { RegionService } from '../../apps/service/src/mmo/regions.js';
@@ -330,6 +330,37 @@ describeDb('mmo region hibernation (PW22, real PostgreSQL + real Fusion sim)', (
       expect(service.metrics.wakeLatenciesMs[0]).toBeGreaterThanOrEqual(0);
     } finally {
       // stop() only clears the wake poller — the ensured runner needs stopAll().
+      await service.stopAll().catch(() => undefined);
+      service.stop();
+    }
+  });
+
+  it('units released towards a sleeping region wake it, so the crossing lands with nobody watching (THU-2943)', { timeout: 60_000 }, async () => {
+    const fx = await seedFixtureWorld({ leaseMs: 300_000 });
+    await releaseRegionLease(fx.regionId, fx.workerId);
+    const source = await seedFixtureWorld({ leaseMs: 300_000 });
+    await releaseRegionLease(source.regionId, source.workerId);
+    const logs: string[] = [];
+    const service = new RegionService({
+      runner: { tickMs: TICK_MS, pollMs: 20, leaseMs: 60_000, quiescence: QUIESCENCE },
+      wakePollMs: 80,
+      log: (event, data) => logs.push(`${event} ${JSON.stringify(data ?? {})}`),
+    });
+    try {
+      await service.ensure(fx.regionId);
+      await waitFor(() => logs.some(line => line.startsWith('region-hibernated ') && line.includes(fx.regionId)), 15_000);
+      // A crossing released by its source towards the sleeping region. (No
+      // manifest, so the woken runner can only hold it — proof it was handled.)
+      const t = await createTransfer({
+        entityId: randomUUID(), sourceRegionId: source.regionId, destRegionId: fx.regionId, payload: {},
+      });
+      await transitionTransfer(t.transfer_id, 'SOURCE_RELEASED');
+      service.start();
+      await waitFor(async () => (await mmoOne<{ state: string }>(
+        'select state from region_transfer where transfer_id = $1', [t.transfer_id]))?.state !== 'SOURCE_RELEASED', 12_000);
+      // Only a woken runner drains inbound transfers; with no manifest it holds this one.
+      expect((await mmoOne<{ state: string }>('select state from region_transfer where transfer_id = $1', [t.transfer_id]))?.state).toBe('RECOVERY_REQUIRED');
+    } finally {
       await service.stopAll().catch(() => undefined);
       service.stop();
     }

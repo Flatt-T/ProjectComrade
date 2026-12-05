@@ -12,7 +12,7 @@
 // necessarily contains full engine state including other players' hidden units.
 // Fog of war is enforced at render time only; this exposure is documented in
 // docs/persistent-world/DECISIONS.md (DEC-IMPL-9).
-import { borderView } from './border-view.js';
+import { borderDecks, borderView } from './border-view.js';
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { WebSocketServer } from 'ws';
@@ -428,8 +428,9 @@ export class MmoGateway {
   private borders() {
     for (const conn of this.conns) {
       for (const [regionId, sub] of conn.subs) {
-        void borderView(regionId, sub.playerId, id => this.service.liveRegion(id)).then(units => {
-          send(conn.ws, { protocol: MMO_PROTOCOL, type: 'borderView', regionId, units });
+        const live = (id: string) => this.service.liveRegion(id);
+        void Promise.all([borderView(regionId, sub.playerId, live), borderDecks(regionId, live)]).then(([units, decks]) => {
+          send(conn.ws, { protocol: MMO_PROTOCOL, type: 'borderView', regionId, units, ...(decks.length ? { decks } : {}) });
         }).catch(() => undefined);
       }
     }

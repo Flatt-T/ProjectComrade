@@ -220,8 +220,13 @@ describeDb('mmo region runner (real PostgreSQL + real Fusion sim)', () => {
       expect(applied).toEqual([first]);
       const receipt = await mmoOne('select 1 as x from effect_receipt where effect_key = $1', [`marker-${first}`]);
       expect(receipt).toBeTruthy();
-      const events = await listRegionEvents(fx.regionId, 0, 500);
-      const sched = events.filter(e => e.event_kind === 'scheduled');
+      // The job commits its journal event at once; the sim applies it on a later
+      // tick, which can lag on a loaded machine.
+      let sched: Awaited<ReturnType<typeof listRegionEvents>> = [];
+      await waitFor(async () => {
+        sched = (await listRegionEvents(fx.regionId, 0, 500)).filter(e => e.event_kind === 'scheduled');
+        return sched.length >= 1 && sched.every(e => e.applied_at !== null);
+      }, 8000);
       expect(sched.length).toBeGreaterThanOrEqual(1);
       expect(sched.every(e => e.applied_at !== null)).toBe(true);
       const outbox = await mmoQuery('select 1 as x from outbox where topic = $1 limit 1', ['mmo.scheduled']);

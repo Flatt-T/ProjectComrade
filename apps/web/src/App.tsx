@@ -159,7 +159,7 @@ function Shell() {
 }
 
 /** PW11: resolve the player's persistent-world entry, then render the region. */
-function PersistentEntry({ onExit }: { onExit: () => void }) {
+function PersistentEntry({ onExit, onTravel }: { onExit: () => void; onTravel: (regionId: string, at: { x: number; y: number }) => void }) {
   const [entry, setEntry] = useState<{ regionId: string; settled: boolean } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -180,7 +180,18 @@ function PersistentEntry({ onExit }: { onExit: () => void }) {
     <p><Link to="/">Back to the war room</Link></p>
   </section>;
   if (!entry) return <section className="page"><p>Entering the persistent world…</p></section>;
-  return <PersistentWorld regionId={entry.regionId} settled={entry.settled} onExit={onExit} />;
+  return <PersistentWorld key={entry.regionId} regionId={entry.regionId} settled={entry.settled} onExit={onExit} onTravel={onTravel} />;
+}
+
+/** THU-2943: the view moves to a neighbouring region of the one world; the camera lands at `at`. */
+function worldTravel(navigate: (to: string) => void) {
+  return (regionId: string, at: { x: number; y: number }) =>
+    navigate(`/world?region=${encodeURIComponent(regionId)}&at=${at.x},${at.y}`);
+}
+
+function parseAt(v: string | null): { x: number; y: number } | undefined {
+  const m = /^(-?\d+),(-?\d+)$/.exec(v ?? '');
+  return m ? { x: Number(m[1]), y: Number(m[2]) } : undefined;
 }
 
 function Routes({ conn, onLaunch, requests, showRequests, navigate }: {
@@ -196,8 +207,9 @@ function Routes({ conn, onLaunch, requests, showRequests, navigate }: {
     const regionId = search.get('region') ?? '';
     // PW11: no explicit region means "enter the persistent world" — the service
     // resolves the player's settlement region or provisions a frontier one.
-    if (!regionId) return <PersistentEntry onExit={() => navigate('/')} />;
-    return <PersistentWorld regionId={regionId} onExit={() => navigate('/')} />;
+    if (!regionId) return <PersistentEntry onExit={() => navigate('/')} onTravel={worldTravel(navigate)} />;
+    return <PersistentWorld key={regionId} regionId={regionId} at={parseAt(search.get('at'))}
+      onExit={() => navigate('/')} onTravel={worldTravel(navigate)} />;
   }
   if (path === '/tiers') return <Tiers />;
   if (path === '/signin') return <SignIn />;

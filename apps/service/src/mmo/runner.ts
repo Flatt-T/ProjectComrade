@@ -14,7 +14,7 @@
 import type { PoolClient } from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  Game, SUPPLY_UPKEEP_TICKS, captureGame, restoreGame, isMcvUnit, nearestCell, passable, regionSitePlan, registryPacks, starterPicks, structureRoles, toCell,
+  Game, SUPPLY_UPKEEP_TICKS, WORLD_PACK_ID, captureGame, loadoutFromStored, worldAllowedDefs, restoreGame, isMcvUnit, nearestCell, passable, regionSitePlan, registryPacks, starterPicks, structureRoles, toCell,
   type Command, type EconomyTuning, type Entity, type GameSetup, type TransferManifestEntry, type WorldgenSpec,
 } from '@comrade/fusion';
 import {
@@ -129,6 +129,8 @@ export interface RegionRunnerOptions {
   /** Live-subscriber probe for quiescence: a connected socket (settled or not)
    *  keeps the region awake. Supplied by RegionService; tests may inject. */
   liveSubscribers?: (regionId: string) => boolean;
+  /** THU-2943: read-only view of another region's live game in this process (seam bridges). */
+  peerGame?: (regionId: string) => Game | undefined;
   /** Durability fault injection for tests (PW29): fires after a journal plan's
    *  commit transaction and after its sim effects apply, before the receipt —
    *  the two crash windows the commit boundary must survive. */
@@ -208,6 +210,10 @@ export class RegionRunner {
   private region?: RegionRow;
   /** PW33: content fingerprint this build resolves for the region spec. */
   private regionFingerprints?: RegionFingerprints;
+  /** THU-2943: owners whose 'visitor' join is being journaled right now. */
+  private readonly visitorsPending = new Set<string>();
+  /** THU-2943: continue-to cells recently handed to arriving units (cell → tick). */
+  private readonly continueClaims = new Map<number, number>();
   private simSeed = 0;
   private startedAtMs = 0;
   private bindings = new Map<string, number>();
@@ -245,11 +251,12 @@ export class RegionRunner {
     ticksStepped: 0, simMs: 0, scheduleMs: 0, eventsApplied: 0, jobsApplied: 0,
     jobErrors: 0, checkpoints: 0, catchUpTicks: 0,
   };
-  private readonly opts: Required<Omit<RegionRunnerOptions, 'now' | 'sim' | 'worldHandler' | 'jobHandlers' | 'log' | 'rules' | 'quiescence' | 'compoundSyncMs' | 'liveSubscribers' | 'faultHooks'>> & {
+  private readonly opts: Required<Omit<RegionRunnerOptions, 'now' | 'sim' | 'worldHandler' | 'jobHandlers' | 'log' | 'rules' | 'quiescence' | 'compoundSyncMs' | 'liveSubscribers' | 'faultHooks' | 'peerGame'>> & {
     now: () => number; sim?: RegionSimSpec; worldHandler?: WorldActionHandler;
     jobHandlers: Record<string, ScheduledJobHandler>; log: (e: string, d?: Record<string, unknown>) => void;
     rules: MmoRulesProfile; compoundSyncMs: number;
     liveSubscribers?: (regionId: string) => boolean;
+    peerGame?: (regionId: string) => Game | undefined;
     faultHooks?: RegionRunnerOptions['faultHooks'];
     quiescence: { enabled: boolean; checkMs: number; minAwakeMs: number; lookaheadMs: number };
   };
@@ -881,7 +888,7 @@ export class RegionRunner {
         }
       }
     }
-    const pending = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'seam', 'rules'], 1);
+    const pending = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'seam', 'rules', 'visitor'], 1);
     if (pending.length) return false;
     const due = await mmoOne<{ n: string }>(
       `select count(*)::text as n from scheduled_job
@@ -978,7 +985,7 @@ export class RegionRunner {
     for (;;) {
       // Renew before applying events, which can write through the fence.
       if (this.leaseHeartbeatDue()) await this.renewDuringAdvance();
-      const events = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'transfer', 'seam', 'rules'], 64);
+      const events = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'transfer', 'seam', 'rules', 'visitor'], 64);
       if (!events.length) {
         await this.drainSalvageEvents();
         await this.drainDepartEvents();
@@ -1032,7 +1039,7 @@ export class RegionRunner {
    * committed-plan event does not enqueue its effects a second time.
    */
   private async replayCommittedTail(afterSeq: bigint): Promise<void> {
-    const kinds = ['command', 'scheduled', 'accrual', 'transfer', 'seam', 'rules'];
+    const kinds = ['command', 'scheduled', 'accrual', 'transfer', 'seam', 'rules', 'visitor'];
     let cursor = afterSeq;
     // Pre-plan fan-out is fetched lazily once and grouped by journal position.
     let fanout: Map<string, { slot: number; atTick: number; command: Command }[]> | null = null;
@@ -1496,13 +1503,25 @@ export class RegionRunner {
       const manifest = payload.manifest;
       const tick = game.tick;
       let arrival: TransferArrival | undefined;
+      // THU-2943: a crossing into a region its owner has never been to needs
+      // the owner on this roster first. Journal that once and land the units on
+      // a later pass; until then the transfer waits where it is.
+      if (manifest && !game.players.some(p => p.pid === manifest.ownerPid)) {
+        await this.journalVisitor(manifest);
+        continue;
+      }
       if (manifest) {
         const entryCell = this.transferEntryCell(transfer);
-        const probe = restoreGame(captureGame(game, { seed: this.simSeed }), PACK_LIST);
-        const simId = probe.spawnTransfer(manifest, entryCell, transfer.transfer_id);
-        const placement = simId === null ? null : this.transferPlacement(probe, simId, manifest);
+        // THU-2943 seam bridges: a ground crossing made over a bridge half lands
+        // only on this region's intact half. A downed half holds the transfer in
+        // RECOVERY_REQUIRED (retried every pass) until the span is rebuilt; it
+        // never jumps the gap.
+        const deckOk = !this.seamOverDeck(transfer) || this.deckIntact(entryCell);
+        const probe = deckOk ? restoreGame(captureGame(game, { seed: this.simSeed }), PACK_LIST) : undefined;
+        const simId = probe ? probe.spawnTransfer(manifest, entryCell, transfer.transfer_id) : null;
+        const placement = simId === null || !probe ? null : this.transferPlacement(probe, simId, manifest);
         if (placement) {
-          const continueTo = this.seamContinueCell(transfer);
+          const continueTo = this.spreadContinueCell(this.seamContinueCell(transfer), manifest);
           arrival = {
             v: 1, transferId: transfer.transfer_id, entityId: transfer.entity_id, manifest, entryCell, placement,
             ...(continueTo !== undefined ? { continueTo } : {}),
@@ -1576,6 +1595,76 @@ export class RegionRunner {
       case 'north': return (h - 1) * w + a(w);
       default: return undefined;
     }
+  }
+
+  /**
+   * THU-2943: journal one 'visitor' join for a crossing's owner (once per owner
+   * while it is pending). Faction and loadout come from the player's own
+   * settlement where they have one, so a universal region gates their builds
+   * the same way their home region does.
+   */
+  private async journalVisitor(m: TransferManifestEntry): Promise<void> {
+    const game = this.game;
+    if (!game || this.epoch === undefined || this.visitorsPending.has(m.ownerPid)) return;
+    // One join per owner: skip while an earlier one is still on its way into
+    // the sim (unapplied, or applied with its join due at a later tick). Wall
+    // clock, not ticks: a waking region fast-forwards thousands of ticks a second.
+    const pending = await mmoOne(
+      `select 1 from region_event where region_id = $1 and event_kind = 'visitor' and payload->'player'->>'playerId' = $2
+          and (applied_at is null or created_at > clock_timestamp() - interval '30 seconds')`,
+      [this.opts.regionId, m.ownerPid]);
+    if (pending) return;
+    const who = await mmoOne<{ display_name: string | null; faction: string | null; loadout: unknown }>(
+      `select p.display_name, s.faction, s.loadout from player p left join settlement s on s.player_id = p.player_id where p.player_id = $1`,
+      [m.ownerPid]);
+    const universal = game.pack.id === WORLD_PACK_ID;
+    const faction = (who?.faction && game.pack.factions.some(f => f.id === who.faction)) ? who.faction
+      : game.pack.factions.some(f => f.id === m.faction) ? m.faction : game.pack.factions[0].id;
+    const allowedDefs = universal && who?.loadout ? worldAllowedDefs(loadoutFromStored(who.loadout)) : undefined;
+    this.visitorsPending.add(m.ownerPid);
+    try {
+      await mmoTransaction(async tx => {
+        await assertRegionFence(tx, { regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch! });
+        await appendRegionEvent(tx, {
+          regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch!,
+          tick: game.tick, kind: 'visitor',
+          payload: { v: 1, player: { playerId: m.ownerPid, name: who?.display_name ?? 'Commander', faction, ...(allowedDefs ? { allowedDefs } : {}) } },
+        });
+      });
+      this.opts.log('region-visitor', { regionId: this.opts.regionId, playerId: m.ownerPid });
+    } finally {
+      this.visitorsPending.delete(m.ownerPid);
+    }
+  }
+
+  private seamOverDeck(t: TransferRow): boolean {
+    return (t.payload as { seam?: { deck?: boolean } } | null)?.seam?.deck === true;
+  }
+
+  private deckIntact(cell: number): boolean {
+    const m = this.game!.map;
+    const d = m.deck?.[cell] ?? 0;
+    return d > 0 && m.spanUp?.[d - 1] === 1;
+  }
+
+  /**
+   * THU-2943: units crossing together share one target; give each its own
+   * cell near it so they do not pile onto one spot. The choice is journaled in
+   * the arrival, so replay never recomputes it.
+   */
+  private spreadContinueCell(cell: number | undefined, m: TransferManifestEntry): number | undefined {
+    const g = this.game!;
+    if (cell === undefined || !g.pack.units[m.type]) return cell;
+    const now = g.tick;
+    for (const [c, at] of this.continueClaims) if (now - at > 300) this.continueClaims.delete(c);
+    const kind = g.moveClass(g.pack.units[m.type]);
+    const goals = new Set<number>();
+    for (const e of g.entities.values()) if (e.kind === 'unit' && e.hp > 0 && e.order === 'move') goals.add(e.goal);
+    const spot = nearestCell(g.map, cell, 8, i => passable(g.pack, g.map, i, kind) && !g.unitInCell(i)
+      && !goals.has(i) && !this.continueClaims.has(i));
+    const pick = spot >= 0 ? spot : cell;
+    this.continueClaims.set(pick, now);
+    return pick;
   }
 
   private seamContinueCell(t: TransferRow): number | undefined {
@@ -1986,6 +2075,7 @@ export class RegionRunner {
           slotOf: pid => this.slotForPlayer(pid),
           game: () => this.game, simIdFor: id => this.simIdFor(id),
           epoch: this.epoch, tick: this.game?.tick ?? 0,
+          ...(this.opts.peerGame ? { peerGame: this.opts.peerGame } : {}),
         });
         const atTick = this.game!.tick + 1;
         return {
@@ -2004,6 +2094,23 @@ export class RegionRunner {
       return {
         v: 1, result: { rules: 'economy' },
         simEffects: [{ t: 'enqueue', slot: -1, atTick: this.game!.tick + 1, command: { t: 'setEconomy', economy: economy as EconomyTuning } }],
+      };
+    }
+    if (event.event_kind === 'visitor') {
+      // THU-2943: put a crossing's owner on this region's roster. The join is
+      // rebuilt from validated fields and never carries a base, units or credits.
+      const p = (payload as { player?: { playerId?: unknown; name?: unknown; faction?: unknown; allowedDefs?: unknown } }).player;
+      if (!p || typeof p.playerId !== 'string' || typeof p.name !== 'string' || typeof p.faction !== 'string') {
+        return { v: 1, result: { visitor: 'ignored' }, simEffects: [] };
+      }
+      const allowedDefs = Array.isArray(p.allowedDefs) ? p.allowedDefs.filter((d): d is string => typeof d === 'string').slice(0, 512) : undefined;
+      return {
+        v: 1, result: { visitor: p.playerId },
+        simEffects: [{ t: 'enqueue', slot: -1, atTick: this.game!.tick + 1, command: { t: 'join', player: {
+          name: p.name.slice(0, 64), faction: p.faction, ai: false, playerId: p.playerId,
+          starter: { credits: 0, units: [] }, newcomerProtected: false,
+          ...(allowedDefs ? { allowedDefs } : {}),
+        } } }],
       };
     }
     if (event.event_kind === 'seam') {

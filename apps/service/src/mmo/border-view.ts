@@ -20,6 +20,44 @@ export interface BorderUnit {
   type: string; kind: string; relation: 'own' | 'ally' | 'other'; color: string; hpFrac: number;
 }
 
+/** THU-2943 seam bridges: a deck cell of the neighbour's bridge half, in the subscriber's cells. */
+export interface BorderDeck { x: number; y: number; up: boolean }
+
+/**
+ * The neighbours' bridge decks within the border band, so the far half of a
+ * seam bridge is drawn past the edge in its true state. Bridge state is
+ * public (anyone can see a bridge is down from their own bank), so unlike
+ * units it is not gated on presence.
+ */
+export async function borderDecks(
+  regionId: string, live: (regionId: string) => LiveRegion | undefined,
+): Promise<BorderDeck[]> {
+  const here = live(regionId);
+  if (!here) return [];
+  const { w, h } = here.game.map;
+  const out: BorderDeck[] = [];
+  const byEdge = await neighbours(regionId);
+  for (const edge of EDGES) {
+    const nId = byEdge[edge];
+    const there = nId ? live(nId) : undefined;
+    const m = there?.game.map;
+    if (!m?.deck) continue;
+    const facing: Edge = edge === 'east' ? 'west' : edge === 'west' ? 'east' : edge === 'north' ? 'south' : 'north';
+    for (let i = 0; i < m.w * m.h; i++) {
+      const d = m.deck[i];
+      if (!d) continue;
+      const cx = i % m.w, cy = (i - cx) / m.w;
+      if (distToEdge(facing, cx, cy, m.w, m.h) > BORDER_BAND) continue;
+      out.push({
+        x: edge === 'east' ? w + cx : edge === 'west' ? cx - m.w : cx,
+        y: edge === 'south' ? h + cy : edge === 'north' ? cy - m.h : cy,
+        up: m.spanUp?.[d - 1] === 1,
+      });
+    }
+  }
+  return out;
+}
+
 interface LiveRegion { game: Game; slotFor(playerId: string): number | undefined }
 
 const neighbourCache = new Map<string, { at: number; byEdge: Partial<Record<Edge, string | null>> }>();

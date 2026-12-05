@@ -13,7 +13,7 @@ import type { PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { Command, Game, MashupLoadout, WorldgenSpec } from '@comrade/fusion';
 import {
-  WORLD_PACK_ID, packById, starterLoadout, toCell,
+  WORLD_PACK_ID, findPath, packById, passable, starterLoadout, toCell,
   loadoutFromStored, worldAllowedDefs, worldLoadoutProblem, worldStarterUnits,
 } from '@comrade/fusion';
 import {
@@ -49,6 +49,24 @@ interface HandlerCtx {
   simIdFor?: (durableId: string) => number | null;
   /** Fence epoch and sim tick for durable operation audit rows. */
   epoch?: string; tick?: number;
+  /** THU-2943: another region's live game in this process, read-only (undefined when not live here). */
+  peerGame?: (regionId: string) => Game | undefined;
+}
+
+/**
+ * THU-2943 seam bridges: may a ground crossing over a bridge half step onto
+ * the far half? The far region's matching cell must be an intact deck.
+ * `undefined` when the far region is not live in this process; its arrival
+ * check then decides under its own fence.
+ */
+export function seamDeckOpen(peer: Game | undefined, edge: 'north' | 'south' | 'east' | 'west', along: number): boolean | undefined {
+  if (!peer) return undefined;
+  const { w, h, deck, spanUp } = peer.map;
+  const a = (n: number) => Math.max(0, Math.min(n - 1, along));
+  const cell = edge === 'east' ? a(h) * w : edge === 'west' ? a(h) * w + (w - 1)
+    : edge === 'south' ? a(w) : (h - 1) * w + a(w);
+  const d = deck?.[cell] ?? 0;
+  return d > 0 && spanUp?.[d - 1] === 1;
 }
 
 async function worldIdFor(tx: PoolClient, regionId: string): Promise<string> {
@@ -1067,6 +1085,25 @@ export function createWorldHandler(rules: MmoRulesProfile = PERSISTENT_RULES_V1)
           const along = Math.max(0, Math.min((action.edge === 'north' || action.edge === 'south' ? w : h) - 1, action.along));
           const exitCell = action.edge === 'north' ? along : action.edge === 'south' ? (h - 1) * w + along
             : action.edge === 'west' ? along * w : along * w + (w - 1);
+          // THU-2943 seam bridges: leaving over a bridge half means arriving on
+          // the far region's half — refuse up front when that half is down.
+          const overDeck = (game.map.deck?.[exitCell] ?? 0) > 0;
+          const farDeckDown = overDeck && seamDeckOpen(ctx.peerGame?.(dest), action.edge, along) === false;
+          const ground = (t: string) => ['infantry', 'vehicle'].includes(game.pack.units[t]?.kind ?? '');
+          // A unit with no route to the exit cell would walk to the nearest
+          // reachable cell and idle there, its transfer stuck PREPARED: refuse it.
+          const reaches = (e: { x: number; y: number; type: string }) => {
+            const def = game.pack.units[e.type];
+            if (!def) return false;
+            const kind = game.moveClass(def);
+            if (kind === 'aircraft') return true;
+            const from = game.cellOf(e);
+            if (from === exitCell) return true;
+            if (!passable(game.pack, game.map, exitCell, kind)) return false;
+            const path = findPath(game.pack, game.map, kind, from, exitCell, { maxNodes: w * h });
+            return path[path.length - 1] === exitCell;
+          };
+          let bridgeOut = 0, noRoute = 0;
           const sims: { slot: number; command: Command }[] = [];
           const moved: { entityId: string; transferId: string; deduplicated?: boolean }[] = [];
           for (const entityId of action.entityIds) {
@@ -1074,6 +1111,8 @@ export function createWorldHandler(rules: MmoRulesProfile = PERSISTENT_RULES_V1)
             const e = sim === null || sim === undefined ? undefined : game.entities.get(sim);
             if (!e || e.hp <= 0 || e.kind !== 'unit' || e.carriedBy) continue;
             if (game.players[e.owner]?.pid !== ctx.playerId) continue;
+            if (farDeckDown && ground(e.type)) { bridgeOut++; continue; }
+            if (!reaches(e)) { noRoute++; continue; }
             const existing = await liveTransferForEntity(entityId, tx);
             if (existing) { moved.push({ entityId, transferId: existing.transfer_id, deduplicated: true }); continue; }
             const transferId = randomUUID();
@@ -1081,14 +1120,17 @@ export function createWorldHandler(rules: MmoRulesProfile = PERSISTENT_RULES_V1)
               transferId, entityId, sourceRegionId: ctx.regionId, destRegionId: dest, sourceEpoch: ctx.epoch,
               payload: {
                 simId: sim, ownerPid: ctx.playerId, manifest: game.transferManifest(e),
-                seam: { edge: action.edge, along, ...(action.toX !== undefined ? { toX: action.toX, toY: action.toY } : {}) },
+                seam: {
+                  edge: action.edge, along, ...(action.toX !== undefined ? { toX: action.toX, toY: action.toY } : {}),
+                  ...(overDeck && ground(e.type) ? { deck: true } : {}),
+                },
               },
             }, tx);
             moved.push({ entityId, transferId });
             sims.push({ slot: e.owner, command: { t: 'depart', ids: [sim!], cell: exitCell } });
           }
-          if (!moved.length) return { result: { accepted: false, reason: 'NOTHING_TO_MOVE' } };
-          return { result: { accepted: true, moved }, sim: sims };
+          if (!moved.length) return { result: { accepted: false, reason: bridgeOut ? 'BRIDGE_OUT' : noRoute ? 'NO_ROUTE' : 'NOTHING_TO_MOVE' } };
+          return { result: { accepted: true, moved, ...(bridgeOut ? { bridgeOut } : {}), ...(noRoute ? { noRoute } : {}) }, sim: sims };
         }
         case 'regionTransferCancel': {
           const existing = await liveTransferForEntity(action.entityId, tx);

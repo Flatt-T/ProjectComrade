@@ -341,3 +341,5 @@
 .consent-requests b{color:#dfe8c8;font-size:11px;letter-spacing:.5px}
 .consent-request-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .consent-request-row button{padding:2px 8px;font-size:10px}
+/* THU-2943 world map */
+.world-map-panel .world-map{display:block;width:100%;max-width:336px;margin:6px auto;border:1px solid #3a4a2e;cursor:pointer;image-rendering:pixelated}

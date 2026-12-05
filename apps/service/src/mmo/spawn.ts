@@ -10,6 +10,8 @@ import { createInNextTile, worldSeedFor } from './layout.js';
 
 /** Bridges laid over water crossings in each newly generated frontier region. */
 export const FRONTIER_BRIDGES = 3;
+/** THU-2943: bridges per region seam (matching halves; new regions only). */
+export const SEAM_BRIDGES = 2;
 import { mmoOne, mmoQuery } from './db.js';
 import { createRegion, getRegion, getSettlement, joinWorld, memberPowerScores, type RegionRow } from './store.js';
 import { engineFingerprint, regionFingerprints } from './fingerprints.js';
@@ -104,7 +106,7 @@ export async function ensureSpawnRegion(args: {
   // not the world-wide rules profile — so regions created before this keep
   // their exact spec and content fingerprint, and only new regions change.
   const world = { seed: worldSeedFor(args.worldId), ox: tile.x * tuning.width, oy: tile.y * tuning.height };
-  const worldgen = { ...worldgenSpecFor(pack, tuning, seed, world), bridges: rules.worldgen?.bridges ?? FRONTIER_BRIDGES };
+  const worldgen = { ...worldgenSpecFor(pack, tuning, seed, world), bridges: rules.worldgen?.bridges ?? FRONTIER_BRIDGES, seamBridges: SEAM_BRIDGES };
   const gen = generateWorldMap(pack, worldgen, seed);
   const sim = {
     packId: pack.id, mapId: 'worldgen', seed, worldgen, players,

@@ -48,3 +48,30 @@ Units on either side of a seam fight each other without either region writing to
 - **Both sides stay in service.** While a watched region has armed units at a seam, the region across it is woken and held awake for 30 seconds after the last shot or approach, so the fight is two-sided. Hibernated regions do not fight.
 - **Limits.** Shots fire at most once per one-second planning pass, even from faster weapons. Splash, conversion and suicide weapons do not fire across a seam. Kills across a seam carry no ladder credit unless the shooter's player also holds a slot in the target region. Planning needs both regions in one service process, as beta runs today.
 - **Rollback.** The new engine (`a7583fb7…`) is replay-identical to `d762…` on every region without seam events (scripts/engine-compat). A service older than this release does not know the `seam` event kind and would skip those events on replay, so do not roll a region that has seam events back below this release.
+
+## Seam bridges, world camera and world map — 4 December 2026 (THU-2943)
+
+Bridges now cross region seams, the camera looks past a region's edge, and players get a world map. This is the seam protocol above, built.
+
+- **Two halves, one authority each.** Where the shared world field puts a river across a seam, each region lays its own half of the bridge, from its own bank out to the seam edge. The crossings are found from the world field alone (`seamBridgeDefs`), so both regions find the same lanes without talking to each other, and their decks meet cell to cell at the seam. Each half is an ordinary bridge of its region, with its own bank end, approach and repair hut. Each region alone damages and repairs its own half; neither writes to the other.
+- **Opt-in by worldgen spec.** The behaviour is behind a new optional spec field, `seamBridges` (lanes per edge). New regions get 2. Specs without it, which means every existing region, regenerate exactly as before. The edge validator is relaxed only for deck cells on a half's own seam edge. Bank ends, approaches, huts and every non-seam edge are still refused.
+- **Crossing onto the far half.** A ground unit that leaves over a deck marks its transfer `seam.deck`.
+  - The source refuses the order (`BRIDGE_OUT`) when the far region is live in this process and its half is down.
+  - Otherwise, on arrival, the destination lands the unit only on its own intact half. If that half is down, the transfer is held in RECOVERY_REQUIRED and retried every pass until the span is rebuilt. The unit never jumps the gap.
+  - Aircraft ignore decks.
+- **No stranded crossings.** A seam order is refused per unit (`NO_ROUTE`) when the unit has no path to the exit cell. Without this check, the unit would walk to the nearest reachable cell and idle there, with its transfer stuck in PREPARED.
+- **Crossing into a region for the first time.** A unit can only land for a player who is on the destination's roster. When the owner of an arriving unit is not on it, the destination journals one `visitor` event: a `join` with no base, no units and no credits, carrying the faction and loadout of the player's own settlement. The crossing lands on a later pass. The join is rebuilt from validated fields on apply, so a visitor event can never grant anything.
+- **Nobody needs to be watching.** The service's wake poller now also wakes any region that has units released towards it (SOURCE_RELEASED). Before this, a crossing into a region that no one had open waited until somebody opened it.
+- **Fence locks.** The region fence is now taken `FOR NO KEY UPDATE` instead of `FOR UPDATE`. It still serialises writers on a region. But a transfer row references both of its regions, and with `FOR UPDATE` a source releasing one transfer and a destination landing another, at the same moment, deadlocked: each held its own region and waited on the other's foreign-key lock. The deadlock failed the source region. It was found in local end-to-end testing and is covered by tests/integration/mmo-fence-locks.test.ts.
+- **World camera.** On seamless regions the camera may travel up to 10 cells past the edge.
+  - The neighbour's units and its seam-bridge decks are drawn there from the border view.
+  - Pushing the view further across hands the client over to the neighbour region, at the matching cell, when the player has a presence there.
+  - Otherwise the client shows a hint ("send units across to see further").
+  - Units ordered across are followed over once they arrive.
+- **World map.** `GET /api/mmo/world/map` returns the layout tiles around the player's region. It names a tile's region only where the player has a presence: a settlement there, a completed crossing into or out of it, or the region they are in. Other tiles show the shared world field's land, but not who holds it. Clicking a named tile travels there.
+- **Rollback.**
+  - The engine (`6d3b6bd20d3c…`) is replay-identical to the previous release on every scenario in scripts/engine-compat.
+  - Regions created with `seamBridges` pin the `seam-bridge-v1` capability. An older service does not know that capability and refuses those regions (fail-closed), rather than regenerating them without their halves.
+  - An older service ignores `seam.deck` on a transfer payload, so a crossing in flight during a rollback lands at its entry cell as an ordinary seam move.
+  - Migration 26 adds the `visitor` journal kind. An older service does not apply `visitor` events, so a region that has one would replay without that player and its later arrivals would diverge. Do not roll a region with visitor events back below this release.
+  - Do not roll back below this release while regions created by it are live.

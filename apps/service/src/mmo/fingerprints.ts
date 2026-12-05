@@ -102,6 +102,15 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // THU-2943 seam bridges and world camera: worldgen lays matching seam
+    // bridge halves only for specs with `seamBridges` (new regions); bridge
+    // defs may carry `seam`; the 2D renderer gains camera overscan.
+    // Engine-compat against d762…: IDENTICAL on all three.
+    artifact: '6d3b6bd20d3cbf9430f72eb83955e97de063b82442383dcd709b610d849c519f',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {
@@ -138,7 +147,9 @@ export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile):
   // computes a different digest for a bridged region and refuses to start it
   // (fail closed) instead of regenerating its map without the bridges.
   // THU-2943: a seamless region likewise pins the shared-terrain capability.
-  const caps = [...(spec.worldgen?.bridges ? ['fusion-bridge-v1'] : []), ...(spec.worldgen?.world ? ['seamless-terrain-v1'] : [])];
+  const caps = [...(spec.worldgen?.bridges ? ['fusion-bridge-v1'] : []), ...(spec.worldgen?.world ? ['seamless-terrain-v1'] : []),
+    // THU-2943: and a region laid with seam bridge halves pins the capability that meets them.
+    ...(spec.worldgen?.seamBridges ? ['seam-bridge-v1'] : [])];
   const capabilities = caps.length ? { capabilities: caps } : {};
   const worldgen = sha256(canonicalize({
     mapId: spec.mapId, seed: spec.seed, worldgen: spec.worldgen ?? null,
