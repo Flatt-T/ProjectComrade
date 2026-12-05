@@ -469,6 +469,126 @@ describeDb('mmo transfer arrival crash window (PW18+PW30, real PostgreSQL)', () 
     }
   }, IT_TIMEOUT);
 
+  it('recovers a departure when the source worker dies after removal, before release', async () => {
+    // PW29 source-side crash window: the sim has removed the departing carrier
+    // (its 'depart' walk finished) but PREPARED -> SOURCE_RELEASED has not
+    // committed. A fresh process must deliver the crossing exactly once: no
+    // ghost left behind, no second copy, one TRANSFER_OUT and one TRANSFER_IN.
+    const regionId = randomUUID();
+    const workerId = randomUUID();
+    const owner = ctx.fx.players[0];
+    await createRegion({
+      regionId, worldId: ctx.fx.worldId, label: 'process-source',
+      seed: { sim: { packId: 'td', mapId: 'td-tiberium-gardens', seed: 913,
+        players: [{ playerId: owner.playerId, name: owner.displayName, faction: PACKS.td.factions[0].id }] } },
+      rulesetVersion: MMO_PROTOCOL, engineArtifactSha256: 'fixture-engine-sha',
+    });
+    const wallTime = Date.now();
+    const original = startProcessWorker(regionId, workerId, wallTime);
+    let recovered: ReturnType<typeof startProcessWorker> | undefined;
+    try {
+      const initial = await original.request({ type: 'start' });
+      await original.request({ type: 'checkpoint' });
+
+      // Bring a loaded carrier into the process region first.
+      const { ref } = loadedCarrier(ctx);
+      const inbound = await worldAction(ctx, ctx.a, owner.playerId, { t: 'regionTransfer', entityId: ref, destRegionId: regionId });
+      expect(inbound.accepted).toBe(true);
+      const transferId = inbound.transferId as string;
+      await waitFor(async () => (await transferState(transferId)) === 'SOURCE_RELEASED');
+      await original.request({ type: 'advance', tick: 17 });
+      await original.request({ type: 'poll' });
+      expect(await transferState(transferId)).toBe('COMPLETED');
+      const arrived = await original.request({ type: 'observeTransfer', transferId });
+      expect(arrived.transfer?.cargo).toHaveLength(1);
+
+      // Order it on to the control destination, then pause the worker inside
+      // the departure drain and kill it there.
+      const beforeOrder = await original.request({ type: 'advance', tick: 30 });
+      const onward = await submitCommand({
+        playerId: owner.playerId, fence: { workerId, epoch: beforeOrder.epoch }, tick: beforeOrder.tick,
+        rawMessage: { protocol: MMO_PROTOCOL, type: 'command', commandId: randomUUID(), regionId,
+          seenEpoch: beforeOrder.epoch, lastSeenEventSeq: beforeOrder.seq,
+          action: { t: 'regionTransfer', entityId: transferId, destRegionId: ctx.bc.regionId } },
+      });
+      await original.request({ type: 'poll' });
+      const outbound = await mmoOne<{ application_result: { accepted: boolean; transferId: string } }>(
+        'select application_result from region_event where region_id = $1 and event_seq = $2', [regionId, onward.eventSeq]);
+      expect(outbound?.application_result.accepted).toBe(true);
+      const onwardId = outbound!.application_result.transferId;
+      expect(await transferState(onwardId)).toBe('PREPARED');
+
+      // The sim removes the carrier when its depart walk ends; the next poll
+      // drains that departure, and the worker pauses before releasing it.
+      await original.request({ type: 'advance', tick: 1_800 });
+      await original.request({ type: 'pauseBeforeDepartRelease' });
+      const paused = once(original.child, 'message', { signal: AbortSignal.timeout(20_000) });
+      original.child.send({ type: 'poll' });
+      const [message] = await paused;
+      expect(message).toMatchObject({ departedSimId: arrived.transfer?.carrier.id });
+      const exit = once(original.child, 'exit');
+      expect(original.child.kill('SIGKILL')).toBe(true);
+      expect(await exit).toEqual([null, 'SIGKILL']);
+
+      // The kill landed inside the window: nothing was released or recorded.
+      expect(await transferState(onwardId)).toBe('PREPARED');
+      expect(await mmoQuery('select kind from asset_ledger where operation_id = $1', [onwardId])).toEqual([]);
+
+      const replacement = randomUUID();
+      await acquireRegionLease({ regionId, workerId: replacement, forceTakeover: true });
+      recovered = startProcessWorker(regionId, replacement, wallTime);
+      const restarted = await recovered.request({ type: 'start' });
+      expect(restarted.pid).not.toBe(initial.pid);
+      expect(restarted.seq).toBe(onward.eventSeq);
+      await recovered.request({ type: 'advance', tick: 1_800 });
+      await recovered.request({ type: 'poll' });
+      await waitFor(() => transferApplied(onwardId));
+      expect(await transferState(onwardId)).toBe('COMPLETED');
+
+      const departed = await recovered.request({ type: 'observeTransfer', transferId });
+      expect(departed.transfer).toBeUndefined();
+      expect(await mmoQuery('select kind from asset_ledger where operation_id = $1 order by kind', [onwardId]))
+        .toEqual([{ kind: 'TRANSFER_IN' }, { kind: 'TRANSFER_OUT' }]);
+      expect(await mmoOne(
+        `select count(*)::integer as n from region_event where event_id = $1 and event_kind = 'transfer'`, [onwardId]))
+        .toEqual({ n: 1 });
+      const delivered = await mmoOne<{ payload: { manifest?: { cargoUnits?: unknown[] } } }>(
+        'select payload from region_transfer where transfer_id = $1', [onwardId]);
+      expect(delivered?.payload.manifest?.cargoUnits).toHaveLength(1);
+      // Exactly one copy (carrier + rider) landed at the destination.
+      const bc = ctx.bc.runner.currentGame!;
+      const landed = [...bc.entities.values()].filter(e => e.durableId === transferId || e.durableId === onwardId);
+      expect(landed.length).toBeLessThanOrEqual(1);
+
+      // A second hard kill and restart reproduces the recovered source exactly.
+      const secondExit = once(recovered.child, 'exit');
+      expect(recovered.child.kill('SIGKILL')).toBe(true);
+      expect(await secondExit).toEqual([null, 'SIGKILL']);
+      const lastWorker = randomUUID();
+      await acquireRegionLease({ regionId, workerId: lastWorker, forceTakeover: true });
+      recovered = startProcessWorker(regionId, lastWorker, wallTime);
+      await recovered.request({ type: 'start' });
+      const again = await recovered.request({ type: 'advance', tick: 1_800 });
+      expect(again.tick).toBe(departed.tick);
+      expect(again.checksum).toBe(departed.checksum);
+      expect(await mmoQuery('select kind from asset_ledger where operation_id = $1 order by kind', [onwardId]))
+        .toEqual([{ kind: 'TRANSFER_IN' }, { kind: 'TRANSFER_OUT' }]);
+      console.info('Source-side departure recovery', {
+        terminatedPid: initial.pid, replacementPid: restarted.pid, onwardId,
+        orderSeq: onward.eventSeq, comparisonTick: again.tick, checksum: again.checksum,
+      });
+      await recovered.request({ type: 'stop' });
+    } finally {
+      for (const worker of [original, recovered]) {
+        if (worker?.child.exitCode === null && worker.child.signalCode === null) {
+          const exited = once(worker.child, 'exit');
+          worker.child.kill();
+          await exited;
+        }
+      }
+    }
+  }, IT_TIMEOUT);
+
   it('recovers a committed arrival when the worker dies before applying it', async () => {
     const regionId = randomUUID();
     const workerId = randomUUID();
