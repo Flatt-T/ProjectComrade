@@ -20,6 +20,7 @@ export const HOW_TO_PLAY = [
   h2('Deploy'),
   p('When everyone is ready, the host starts the match. Guests and free accounts may see a short advertisement while the simulation is already running. Subscribers go straight in.'),
   p('Build a base, harvest, and destroy the enemy construction yards. Press F1 in a Fusion match for controls, and F2 for the tech tree.'),
+  p('Want a war that never ends? The Persistent World, in beta, is one shared battlefield that keeps running while you are away. See the Persistent World guide.'),
   h2('Lobby settings'),
   p('Starting credits: low, standard or high, from the rule pack. Tech level 3, 6, 10 or 15 caps what you can build. Sandworm activity, resource renewal, superweapon recharge, bonus crates and game speed are host sliders on Fusion matches.'),
   p('Keep silos and refineries up. Credits that will not fit in storage are lost on delivery. A second factory of the same kind doubles that queue\'s build rate. Low power halves production and shuts down powered defences and superweapons.'),
@@ -115,4 +116,28 @@ export const CLASSIC_CNC = [
 export const CLASSIC_RA = [
   p('Classic Red Alert runs the original GPL engine with freeware content. Each commander fights the built-in enemy. Allies (Greece) and Soviets (USSR) are the sides.'),
   h2('Battlefields'),
+].join('\n');
+
+export const PERSISTENT_WORLD = [
+  p('The Persistent World is one large, shared battlefield that keeps running when you log off. It is in beta. Play it at beta.projectcomrade.co.uk/world.'),
+  h2('Found your settlement'),
+  p('The first time you enter, choose your loadout: whose buildings you construct, and whose forces you field. Every pack in the game is on offer. Older worlds ask you to pick a faction instead. You start with a starter army and one hour of setup protection while you build.'),
+  h2('One continuous world'),
+  p('The world has no loading screens and no zones to pick. Scroll past the edge of the view and the camera carries on into the next stretch of land, wherever you have forces. Land where you have no forces yet is the edge of the known world: send units across to see further.'),
+  p('To march on, order units to the edge of the map. They cross the frontier and carry on into the land beyond, and the camera follows them. The frontier panel (the arrow button) lists units in transit. You can cancel a crossing while the units are still heading for the edge.'),
+  p('Units that cannot reach that stretch of frontier stay where they are and you are told why. Aircraft are never held back by the ground.'),
+  h2('Bridges across the frontier'),
+  p('Some rivers run across the frontier, and their bridges cross it too. Each half of such a bridge can be destroyed and rebuilt like any other bridge. If the far half is down, ground units will not cross: send an Engineer to the bridge hut to rebuild it first. If the far half falls while units are crossing, they wait at the crossing until it is rebuilt, then carry on.'),
+  h2('World map'),
+  p('The world map button shows the lands around you. Bright tiles are lands where you hold forces: click one to go there. The star marks your home. Dim tiles are the rest of the world.'),
+  h2('Shield your compound'),
+  p('The shield button arms a shield on your Construction Yard. It starts when you go offline. Every day you get eight hours of free shield time, plus any shield time you have earned. You need a standing Construction Yard to arm one.'),
+  h2('Territory and doctrine'),
+  p('Close a perimeter of walls and defences around your land to claim it. Rock and cliffs count as natural borders. Held land pays credits every minute. On home ground your forces repair and are shielded, and intruders are slowed and exposed. You can grant a neighbour free passage through your land, and revoke it later.'),
+  p('Your sect doctrine sets your arms class. Light arms make up in skill what they lack in firepower. Heavy arms bring superior weapons, but cost more to keep in the field.'),
+  h2('Trade, alliances and alerts'),
+  p('Use the players and trade panels to barter units, packed buildings and credits with other commanders. Alliances that hold land can send credits to each other. Form or join an alliance from the alliance panel.'),
+  p('Turn on in-app, email or push alerts in the notifications panel. You can be told when your compound is under attack, when your shield is ending, when you have a trade offer, and when an ally calls for help. When you come back, the away report lists what happened while you were offline.'),
+  h2('View and controls'),
+  p('The controls are the same as in a Fusion match. Press F3 to switch between the 2D and 3D view. In 3D, the [ and ] keys rotate the view and backslash turns it back to north.'),
 ].join('\n');
