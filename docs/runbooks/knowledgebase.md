@@ -16,7 +16,7 @@ Unit and upgrade facts are generated from Fusion rule packs at web build time
    - URL: `https://projectcomrade.co.uk/sitemap.xml`
    - Label: `Project Comrade guide`
 4. Click **Sync**. Wait until the job finishes.
-5. Indexed Pages should list `/kb`, `/kb/how-to-play`, each game and side article, `/kb/units`
+5. Indexed Pages should list `/kb`, `/kb/how-to-play`, `/kb/persistent-world`, each game and side article, `/kb/units`
    and `/kb/upgrades`. Spot-check a side page (for example Atreides) and confirm chunks exist.
 6. Ask the in-game widget a question the guide covers (“How do I play House Atreides?”). The
    answer should cite the guide, not invent pack stats.

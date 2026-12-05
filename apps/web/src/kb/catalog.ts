@@ -35,6 +35,11 @@ export const PAGES: PageMeta[] = [
     group: 'Play', navLabel: 'Controls',
   },
   {
+    path: '/kb/persistent-world', title: 'The Persistent World (beta)',
+    description: 'One shared world that runs while you are away: settle, cross the frontier, claim territory, shield your compound, trade and ally.',
+    group: 'Play', navLabel: 'Persistent World',
+  },
+  {
     path: '/kb/classic-cnc', title: 'Classic C&C in Project Comrade',
     description: 'Play Tiberian Dawn on the original GPL engine with freeware art. Each commander fights the built-in enemy.',
     group: 'Classic', navLabel: 'Classic C&C',

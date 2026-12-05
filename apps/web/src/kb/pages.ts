@@ -10,7 +10,7 @@ import {
 } from './fromPacks';
 import { renderDocument, robotsTxt, sitemapXml, type RenderedPage } from './html';
 import {
-  CLASSIC_CNC, CLASSIC_RA, CONTROLS, GAME_OVERVIEWS, HOW_TO_PLAY, INDEX_INTRO, SIDE_INTRO, h2, p,
+  CLASSIC_CNC, CLASSIC_RA, CONTROLS, GAME_OVERVIEWS, HOW_TO_PLAY, INDEX_INTRO, PERSISTENT_WORLD, SIDE_INTRO, h2, p,
 } from './prose';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -116,6 +116,7 @@ export function buildPages(): RenderedPage[] {
     { meta: meta('/kb/how-to-play'), body: HOW_TO_PLAY + `<p><a href="/kb/games">Games</a> · <a href="/kb/controls">Controls</a></p>` },
     { meta: meta('/kb/games'), body: games.html, itemList: games.items },
     { meta: meta('/kb/controls'), body: CONTROLS },
+    { meta: meta('/kb/persistent-world'), body: PERSISTENT_WORLD + `<p><a href="/kb/controls">Controls</a> · <a href="/kb/how-to-play">How to play</a></p>` },
     {
       meta: meta('/kb/classic-cnc'),
       body: CLASSIC_CNC + classicMaps(tdClassicMaps)
