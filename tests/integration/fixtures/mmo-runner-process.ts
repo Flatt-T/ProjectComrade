@@ -5,12 +5,13 @@ import { createWorldHandler } from '../../../apps/service/src/mmo/world.js';
 type Game = NonNullable<RegionRunner['currentGame']>;
 
 export type WorkerRequest =
-  | { type: 'start' | 'poll' | 'checkpoint' | 'pauseAfterCommit' | 'observeCombat' | 'stop' }
+  | { type: 'start' | 'poll' | 'checkpoint' | 'pauseAfterCommit' | 'pauseBeforeDepartRelease' | 'observeCombat' | 'stop' }
   | { type: 'advance'; tick: number }
   | { type: 'observeTransfer'; transferId: string };
 
 const [regionId, workerId, wallTime] = process.argv.slice(2);
 let pauseAfterCommit = false;
+let pauseBeforeDepartRelease = false;
 const runner = new RegionRunner({
   regionId, workerId, leaseMs: 30_000, tickMs: 60_000, pollMs: 60_000,
   now: () => Number(wallTime),
@@ -24,6 +25,12 @@ const runner = new RegionRunner({
       if (!pauseAfterCommit) return;
       pauseAfterCommit = false;
       process.send?.({ committedEventSeq: sequence });
+      await new Promise<void>(() => undefined);
+    },
+    beforeDepartRelease: async simId => {
+      if (!pauseBeforeDepartRelease) return;
+      pauseBeforeDepartRelease = false;
+      process.send?.({ departedSimId: simId });
       await new Promise<void>(() => undefined);
     },
   },
@@ -68,6 +75,7 @@ process.on('message', async (request: WorkerRequest) => {
       case 'observeTransfer': case 'observeCombat': break;
       case 'checkpoint': await runner.checkpoint('manual'); break;
       case 'pauseAfterCommit': pauseAfterCommit = true; break;
+      case 'pauseBeforeDepartRelease': pauseBeforeDepartRelease = true; break;
       case 'stop':
         await runner.stop();
         await closeMmoDatabase();

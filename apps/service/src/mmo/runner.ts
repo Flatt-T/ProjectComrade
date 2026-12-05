@@ -140,6 +140,10 @@ export interface RegionRunnerOptions {
     /** Fires inside the inbound-transfer commit transaction before the state
      *  transitions — a throw exercises the spawn-rollback path (PW18). */
     beforeTransferCommit?: (transferId: string) => void | Promise<void>;
+    /** Fires after the sim has removed a departing entity and before its
+     *  release (PREPARED -> SOURCE_RELEASED) commits: the source-side crash
+     *  window of a crossing (PW29). */
+    beforeDepartRelease?: (simId: number) => void | Promise<void>;
   };
   /** Quiescence watchdog. Enabled by default for persistent regions. */
   quiescence?: {
@@ -1257,6 +1261,7 @@ export class RegionRunner {
       return;
     }
     for (const ev of g.departEvents.splice(0)) {
+      await this.opts.faultHooks?.beforeDepartRelease?.(ev.simId);
       await this.releaseTransfer(ev.simId, ev.manifest);
     }
     for (const t of await preparedTransfers(this.opts.regionId)) {
