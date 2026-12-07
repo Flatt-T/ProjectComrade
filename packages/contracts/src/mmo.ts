@@ -163,6 +163,51 @@ export interface MmoRulesProfile {
     windowMs: number;
     superweaponNearbyCells: number;
   };
+  /** ADR 015 wallet bridge limits. Optional and deliberately absent from
+   *  PERSISTENT_RULES_V1 so pinned profile fingerprints do not change;
+   *  consumers fall back to MMO_BRIDGE_DEFAULT. */
+  bridge?: MmoBridgeRules;
+}
+
+/** ADR 015 §3/§8: exchange rate and export limits for the Stellar wallet bridge. */
+export interface MmoBridgeRules {
+  /** Sim credits per whole bridged token. Exports must be a multiple of this. */
+  creditsPerToken: number;
+  /** Smallest export, credits. */
+  minExportCredits: number;
+  /** Largest single export, credits. */
+  maxExportCredits: number;
+  /** Rolling 24 h export cap per player (all non-rejected exports), credits. */
+  playerDailyExportCredits: number;
+  /** Rolling 24 h export cap across the whole world, credits. */
+  globalDailyExportCredits: number;
+  /** Export cooldown after a wallet is (re)linked, milliseconds. */
+  linkCooldownMs: number;
+}
+
+export const MMO_BRIDGE_DEFAULT: MmoBridgeRules = {
+  creditsPerToken: 100,
+  minExportCredits: 1_000,
+  maxExportCredits: 50_000,
+  playerDailyExportCredits: 100_000,
+  globalDailyExportCredits: 5_000_000,
+  linkCooldownMs: 24 * 3600 * 1000,
+};
+
+/** Validate a bridge rules block (all positive integers, rate-aligned bounds). */
+export function parseBridgeRules(value: unknown): MmoBridgeRules {
+  const v = object(value);
+  const out = { ...MMO_BRIDGE_DEFAULT, ...v } as MmoBridgeRules;
+  for (const k of ['creditsPerToken', 'minExportCredits', 'maxExportCredits', 'playerDailyExportCredits',
+    'globalDailyExportCredits'] as const) {
+    if (!isPosInt(out[k])) throw new Error(`Invalid bridge rule ${k}`);
+  }
+  if (!isNonNegInt(out.linkCooldownMs)) throw new Error('Invalid bridge rule linkCooldownMs');
+  if (out.minExportCredits % out.creditsPerToken || out.maxExportCredits % out.creditsPerToken
+    || out.minExportCredits > out.maxExportCredits || out.maxExportCredits > out.playerDailyExportCredits) {
+    throw new Error('Inconsistent bridge limits');
+  }
+  return out;
 }
 
 /** COMRADE 18 approved starting defaults (tunable values). */
@@ -346,6 +391,7 @@ function parseProfile(value: unknown): MmoRulesProfile {
       || !isPosInt(p.worldgen.maxAttempts) || p.worldgen.maxAttempts > 256))) {
     throw new Error('Invalid rules profile values');
   }
+  if (v.bridge !== undefined) p.bridge = parseBridgeRules(v.bridge);
   return p;
 }
 
@@ -539,7 +585,9 @@ export type MmoOperationKind =
   | 'SALVAGE_SPAWN'    // crates from a destroyed asset
   | 'SITE_CAPTURE'     // capturable site ownership change
   | 'LADDER_AWARD'     // ladder points
-  | 'DEFEAT';          // base destroyed: recovery evaluation
+  | 'DEFEAT'           // base destroyed: recovery evaluation
+  | 'BRIDGE_EXPORT'    // ADR 015: sim credits debited for an on-chain payout
+  | 'BRIDGE_IMPORT';   // ADR 015: burned on-chain tokens credited into a region
 
 export type MmoOperation =
   | { kind: 'SELL_REFUND'; entityId: MmoId; compoundId?: MmoId }
@@ -555,7 +603,9 @@ export type MmoOperation =
   | { kind: 'SALVAGE_SPAWN'; regionId: MmoId; x: number; y: number; credits: Counter }
   | { kind: 'SITE_CAPTURE'; siteId: MmoId; regionId: MmoId; ownerId: MmoId | null }
   | { kind: 'LADDER_AWARD'; playerId: MmoId; points: Counter; reason: string }
-  | { kind: 'DEFEAT'; compoundId: MmoId };
+  | { kind: 'DEFEAT'; compoundId: MmoId }
+  | { kind: 'BRIDGE_EXPORT'; exportId: MmoId; playerId: MmoId; credits: number }
+  | { kind: 'BRIDGE_IMPORT'; importId: MmoId; playerId: MmoId; credits: number };
 
 // ---------------------------------------------------------------------------
 // Client intents (commands) — requests, never asserted outcomes.
@@ -628,7 +678,12 @@ export type MmoWorldAction =
   | { t: 'engineerCancel'; requestId: MmoId }
   /** PW34: durable recovery read — every consent request where the caller is
    *  requester or owner, with its current state, for mount/reconnect. */
-  | { t: 'engineerConsentList' };
+  | { t: 'engineerConsentList' }
+  /** ADR 015: move `credits` of this region's sim credits out to the player's
+   *  linked Stellar wallet. The sim debits all-or-nothing before any payout. */
+  | { t: 'bridgeExport'; exportId: MmoId; credits: number }
+  /** ADR 015: credit a confirmed (already burned) import into this region. */
+  | { t: 'bridgeClaim'; importId: MmoId };
 
 export type MmoAction = MmoSimAction | MmoWorldAction;
 
@@ -870,7 +925,7 @@ const WORLD_KINDS = new Set(['sell', 'pack', 'unpack', 'redeploy', 'barterOffer'
   'selectShield', 'clearShield', 'endRecovery', 'settle', 'chat', 'ping', 'objectiveClaim', 'engineerRequest', 'engineerConsent', 'engineerCancel', 'engineerConsentList',
   'allianceCreate', 'allianceInvite', 'allianceJoin', 'allianceLeave', 'allianceKick',
   'allianceSetPermissions', 'allianceDisband', 'setAutoRepair',
-  'regionTransfer', 'regionTransferCancel']);
+  'regionTransfer', 'regionTransferCancel', 'bridgeExport', 'bridgeClaim']);
 
 function ids(value: unknown, max = 64): value is MmoId[] {
   return Array.isArray(value) && value.length <= max && value.every(uuid);
@@ -964,6 +1019,12 @@ export function parseMmoAction(value: unknown): MmoAction {
       if (!uuid(v.requestId)) throw new Error('engineerCancel requires a request');
       return { t, requestId: v.requestId } as MmoAction;
     case 'engineerConsentList': return { t } as MmoAction;
+    case 'bridgeExport':
+      if (!uuid(v.exportId) || !isPosInt(v.credits) || v.credits > 100_000_000) throw new Error('bridgeExport requires exportId and positive credits');
+      return { t, exportId: v.exportId, credits: v.credits } as MmoAction;
+    case 'bridgeClaim':
+      if (!uuid(v.importId)) throw new Error('bridgeClaim requires an import');
+      return { t, importId: v.importId } as MmoAction;
     default: throw new Error('Unknown MMO action');
   }
 }
@@ -1054,6 +1115,8 @@ export function parseMmoOperation(value: unknown): MmoOperation {
     case 'SITE_CAPTURE': uuidField('siteId'); uuidField('regionId'); if (v.ownerId !== null) uuidField('ownerId'); return { kind, siteId: v.siteId, regionId: v.regionId, ownerId: v.ownerId } as MmoOperation;
     case 'LADDER_AWARD': uuidField('playerId'); if (!counterField(v.points) || !str(v.reason, 128)) throw new Error('Invalid ladder award'); return { kind, playerId: v.playerId, points: v.points, reason: v.reason } as MmoOperation;
     case 'DEFEAT': uuidField('compoundId'); return { kind, compoundId: v.compoundId } as MmoOperation;
+    case 'BRIDGE_EXPORT': uuidField('exportId'); uuidField('playerId'); if (!isPosInt(v.credits)) throw new Error('Invalid bridge credits'); return { kind, exportId: v.exportId, playerId: v.playerId, credits: v.credits } as MmoOperation;
+    case 'BRIDGE_IMPORT': uuidField('importId'); uuidField('playerId'); if (!isPosInt(v.credits)) throw new Error('Invalid bridge credits'); return { kind, importId: v.importId, playerId: v.playerId, credits: v.credits } as MmoOperation;
     default: throw new Error('Unknown MMO operation');
   }
 }

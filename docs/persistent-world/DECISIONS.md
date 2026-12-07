@@ -47,6 +47,8 @@ change them from beta telemetry, never by editing code paths (COMRADE 18 header)
 | DEC-OPEN-2 | Bridge destruction and repair rules. | Terrain/bridge model carries explicit flags; no bridge combat behaviour enabled until decided. | PW15, PW16 |
 | DEC-OPEN-3 | Hostile engineer capture in persistent mode. | Engineer units keep classic capture/repair semantics inside the region sim; no persistent-specific capture policy added. | PW17, PW19 |
 | DEC-OPEN-4 | Whether hidden-state security (server-side fog filtering) is required before leaving beta. | Beta client gets snapshot+command stream (hidden state exposed to modified client — accepted, documented). If DEC-OPEN-4 resolves "required", add server-side fog filtering as a config-gated layer. | PW08, PW19 |
+| DEC-OPEN-5 | Whether any paid tier grants a persistent-world in-game credit allowance (ADR 015 §1). | Subscriptions never mint, grant or top up the bridged Stellar asset. If an allowance is granted it is in-game credits only, exportable solely through the normal harvest gate. Nothing shipped. | ADR 015 |
+| DEC-OPEN-6 | Stellar wallet bridge on mainnet (ADR 015 §10). | Bridge is testnet-only and off by default (`MMO_STELLAR_BRIDGE`); `STELLAR_NETWORK=public` refuses to start without `MMO_STELLAR_ALLOW_PUBLIC=1`, which must not be set until the ADR 015 §10 checklist (legal opinion, screening provider, terms, app-store posture, issuer ceremony, two clean weeks of reconciliation) is signed off. | ADR 015 |
 
 ## D. Routine implementation choices (executor's remit — recorded for reviewers)
 

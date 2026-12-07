@@ -55,6 +55,33 @@ Stated beta target: 200 registered / 50 concurrent / 20 regions.
 | Awake vs quiescent regions | 1 active region; hibernation needs 300s min-awake + 120s lookahead with zero subscribers/online players | Wake latency unmeasured on beta (no natural hibernate in window); covered by integration tests; `region-wake` log carries `wakeMs` |
 | Tick cost vs unit count | Not isolated-measured; 8 settlers × ~16 units ticked cleanly at 15Hz | Concentrated-battle density unmeasured — next capacity step |
 
+## Stellar wallet bridge (ADR 015) — off unless opted in
+
+Everything below is inert unless `MMO_STELLAR_BRIDGE=1`. The issuer's master keys
+never go on a server.
+
+| Variable | Meaning |
+|---|---|
+| `MMO_STELLAR_BRIDGE` | `1` enables the bridge (needs `MMO_DATABASE_URL`). |
+| `STELLAR_NETWORK` | `testnet` (default) or `public`. `public` also needs `MMO_STELLAR_ALLOW_PUBLIC=1` (DEC-OPEN-6). |
+| `STELLAR_ASSET_CODE` | Asset code, default `CMRD`. |
+| `STELLAR_ISSUER` | Issuer public address (cold; `AUTH_REQUIRED`, `AUTH_REVOCABLE`, `AUTH_CLAWBACK_ENABLED`). |
+| `STELLAR_DISTRIBUTION_SECRET` | Hot distribution account seed: the payout float. Beta-scoped secret. |
+| `STELLAR_AUTHORIZER_SECRET` | Optional low-threshold signer on the issuer: authorizes trustlines, cannot mint. |
+| `STELLAR_HORIZON_URL` | Override Horizon (defaults per network). |
+| `STELLAR_DENYLIST` | Comma/space separated addresses refused at link and payout (stand-in for a screening provider). |
+| `STELLAR_LINK_DOMAIN` | Domain named in linking challenges (default `projectcomrade.co.uk`). |
+| `STELLAR_POLL_MS`, `STELLAR_TX_TIMEOUT_SEC` | Worker cadence (5 s) and payout timebounds (120 s). |
+| `STELLAR_IMPORT_CURSOR` | Horizon paging token to start the burn watcher from (default `0`). |
+
+Ops levers (SQL on the beta DB):
+
+- **Pause:** `insert into mmo.bridge_state (key, value) values ('paused', '{"paused":true}') on conflict (key) do update set value = excluded.value;`
+- **Resume:** `delete from mmo.bridge_state where key = 'paused';`
+- **Last reconciliation:** `select value from mmo.bridge_state where key = 'reconcile';`
+- **Unmatched burns needing review:** `select * from mmo.bridge_import where state = 'UNMATCHED';`
+- **Float low:** watch for `bridge-float-low` log lines. Refilling is a manual multisig payment from the issuer to the distribution account.
+
 ## Known limitations (kept visible per THU-2244)
 
 - Guest identities (`MMO_ALLOW_GUESTS=1` on beta) are test scaffolding,
