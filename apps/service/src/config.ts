@@ -121,5 +121,8 @@ export function configSummary() {
   return {
     database: databaseConfigured(), cognito: cognito.configured(), stripe: stripe.configured(),
     adsense: ads.configured(), publicUrl: publicUrl(), termsVersion: termsVersion(),
+    // The persistent world runs only where its database is configured (beta);
+    // the site shows its entry link only when this is true.
+    world: !!process.env.MMO_DATABASE_URL?.trim(),
   };
 }

@@ -52,6 +52,20 @@ function AccountMenu() {
   </span>;
 }
 
+/** Whether this deployment serves the persistent world (beta only), from /health. */
+function useWorldAvailable(): boolean {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fetch('/health', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then((h: { world?: boolean } | null) => { if (live) setAvailable(h?.world === true); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, []);
+  return available;
+}
+
 function SignOut() {
   const { signOut } = useAuth();
   return <button className="link-button" onClick={() => void signOut()}>Sign out</button>;
@@ -66,6 +80,7 @@ function Shell() {
   const [requests, setRequests] = useState(() => new URLSearchParams(location.search).get('view') === 'fusion-requests');
   const { path, navigate } = useRoute();
   const { ready, entitlements } = useAuth();
+  const world = useWorldAvailable();
   const showRequests = (on: boolean) => {
     setRequests(on);
     replaceLocation(on ? `${location.pathname}?view=fusion-requests` : location.pathname);
@@ -123,6 +138,7 @@ function Shell() {
       {warRoom && <span className="badge">WAR ROOM</span>}
       <nav className="site-nav">
         <Link to="/" className={warRoom ? 'on' : ''}>War room</Link>
+        {world && <Link to="/world" className={`world-link${path === '/world' ? ' on' : ''}`}>Persistent World <small>beta</small></Link>}
         <a href="/kb">Guide</a>
         <Link to="/tiers" className={path === '/tiers' ? 'on' : ''}>Tiers</Link>
         <Link to="/vote" className={path === '/vote' ? 'on' : ''}>Vote</Link>

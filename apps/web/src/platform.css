@@ -6,6 +6,8 @@
 .site-nav{display:flex;gap:4px;margin-left:8px}
 .site-nav a{font:11px ui-monospace,monospace;letter-spacing:1px;padding:10px;margin:0;border:1px solid transparent}
 .site-nav a.on{border-color:#526039;color:#dceab8}
+.site-nav a.world-link{color:#f0d27a;border-color:#5c4a1c}
+.site-nav a.world-link small{font-size:9px;letter-spacing:1px;margin-left:4px;padding:0 3px;border:1px solid currentColor;text-transform:uppercase}
 .account-menu{display:flex;align-items:center;gap:10px;margin-left:auto;position:relative}
 .account-menu a{margin-left:0;font:11px ui-monospace,monospace;letter-spacing:1px}
 .account-menu .register-link{border:1px solid #526039;padding:9px 12px}
