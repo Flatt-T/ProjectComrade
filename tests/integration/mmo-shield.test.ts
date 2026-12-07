@@ -71,12 +71,14 @@ async function worldAction(
 
 /** Minimal structural view of the live sim the helpers need (avoids coupling
  *  the test to the engine's class identity across src/dist builds). */
-interface LiveEntity { id: number; shielded?: boolean; hp: number }
+interface LiveEntity { id: number; shielded?: boolean; hp: number; battleAt: number }
 interface LiveGame {
   map: { w: number; h: number; occupied: ArrayLike<number> };
   entities: { get(id: number): LiveEntity | undefined };
   spawnStructure(type: string, owner: number, cx: number, cy: number): LiveEntity;
   cellIndex(x: number, y: number): number;
+  tick: number;
+  damage(e: LiveEntity, amount: number, by: number): void;
 }
 const live = (ctx: Ctx) => ctx.runner.currentGame as unknown as LiveGame;
 
@@ -181,6 +183,36 @@ describeDb('mmo offline shields (real PostgreSQL + runner + Fusion sim)', () => 
     const bal = await shieldBalances(p0().playerId);
     expect(bal.nightly.day).not.toBeNull();
     expect(Number(bal.nightly.seconds)).toBe(RULES.nightlyShieldSeconds - 10);
+  }, 60_000);
+
+  it('combat logging: a shield armed during an attack starts only once the battle clears (PW26)', async () => {
+    const { compoundId, simId } = await makeCompound(ctx, 0);
+    const g = live(ctx);
+    const yard = g.entities.get(simId)!;
+    // A real hit from the other player stamps the yard as in battle.
+    g.damage(yard, 1, 1);
+    expect(yard.battleAt).toBeGreaterThanOrEqual(0);
+
+    // The owner is offline (afterEach backdates presence) and arms a shield.
+    const sel = await worldAction(ctx, p0().playerId, { t: 'selectShield', compoundId, seconds: 30 });
+    expect(sel.accepted).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      await pokeProtectionEval(ctx.fx.regionId, Date.now());
+      await sleep(300);
+    }
+    expect(shielded(ctx, simId)).toBe(false);
+    expect((await mmoOne<{ status: string }>(
+      `select status from protection_record where compound_id = $1 and kind = 'OFFLINE_EARNED'`, [compoundId]))?.status)
+      .toBe('armed');
+
+    // The battle window passes with no further fire (rewound rather than
+    // waiting the full 5-minute profile window): the armed shield now starts.
+    const battleTicks = Math.ceil(RULES.battleWindowMs / TICK_MS);
+    yard.battleAt = g.tick - battleTicks - 10;
+    await pokeProtectionEval(ctx.fx.regionId, Date.now());
+    await waitFor(() => shielded(ctx, simId), 8000);
+    expect((await mmoOne<{ status: string }>(
+      `select status from protection_record where compound_id = $1`, [compoundId]))?.status).toBe('active');
   }, 60_000);
 
   it('a returning owner pauses the shield and preserves unused time', async () => {
