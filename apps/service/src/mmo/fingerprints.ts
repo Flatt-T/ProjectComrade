@@ -111,6 +111,16 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to d762… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // ADR 015 Stellar wallet bridge: persistent-profile system commands
+    // bridgeDebit / bridgeCredit (journaled only) and a `walletEvents` receipt
+    // feed, serialized only while receipts are pending, so snapshots without
+    // bridge activity are byte-identical. Engine-compat against 6d3b…:
+    // IDENTICAL on all three.
+    artifact: '3fd888f5fd0ccca24240fca37637fe65e83f3e60047c30225d2afc5f4d613bf1',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to 6d3b… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {
