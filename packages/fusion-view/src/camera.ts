@@ -14,9 +14,11 @@ export interface OrbitCamera {
   pitch: number;
 }
 
-export const PITCH_MIN = (22 * Math.PI) / 180;
-export const PITCH_MAX = (72 * Math.PI) / 180;
-export const DIST_MIN = 6;
+export const PITCH_MIN = (16 * Math.PI) / 180;
+/** Near top-down, for reading a whole base from above. */
+export const PITCH_MAX = (82 * Math.PI) / 180;
+/** Close enough that a single soldier fills a good part of the view. */
+export const DIST_MIN = 2.2;
 export const DIST_MAX = 120;
 
 export function clampOrbit(c: OrbitCamera, w: number, h: number, overscan = 0): void {

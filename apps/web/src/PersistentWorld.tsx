@@ -11,7 +11,7 @@ import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
 import { BRIDGE_V1, bridgeQuote } from '../../../packages/fusion/src/bridges';
 import { worldTerrainAt } from '../../../packages/fusion/src/worldgen';
 import { materials } from '../../../packages/fusion/src/art/terrain';
-import { type ViewControl, createBattleView, preferredView, savePreferredView, webglAvailable } from './view3d';
+import { type ViewControl, createBattleView, maxZoomOf, preferredView, savePreferredView, webglAvailable } from './view3d';
 import { MmoConnection, PersistentSession, SnapshotState } from './mmo';
 import { MASHUP_SLOT_IDS, mmoEntityId } from '@comrade/contracts';
 import type {
@@ -934,7 +934,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     const before = { x: p.x / cam.zoom + cam.x, y: p.y / cam.zoom + cam.y };
     // PW28 camera: wide enough to read a base layout (~28 cells on 1080p) but
     // never the whole 192-cell world; tight enough to inspect single units.
-    cam.zoom = Math.max(0.2, Math.min(3.5, cam.zoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
+    cam.zoom = Math.max(0.2, Math.min(maxZoomOf(r.renderer), cam.zoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
     cam.x = before.x - p.x / cam.zoom; cam.y = before.y - p.y / cam.zoom;
     r.renderer.clampCamera();
   }
