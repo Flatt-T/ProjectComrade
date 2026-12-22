@@ -2,17 +2,30 @@ name: Build and deploy Comrade
 on:
   push:
     branches: [main, beta]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/labels.json'
+      - '.github/ISSUE_TEMPLATE/**'
+      - 'LICENSE*'
   pull_request:
     branches: [main, beta]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/labels.json'
+      - '.github/ISSUE_TEMPLATE/**'
+      - 'LICENSE*'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: comrade-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   wasm:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,8 +39,11 @@ jobs:
           name: wasm-engines
           path: apps/web/public/engines
           if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 5 || 14 }}
   native:
+    if: github.event_name != 'pull_request'
     runs-on: windows-2022
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,9 +54,12 @@ jobs:
           name: native-headless
           path: build/engine-native/Release/*.exe
           if-no-files-found: error
+          retention-days: 14
   image:
     needs: [wasm, native]
+    if: always() && needs.wasm.result == 'success' && (needs.native.result == 'success' || needs.native.result == 'skipped')
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -96,6 +115,7 @@ jobs:
           name: browser-evidence
           path: build/evidence
           if-no-files-found: ignore
+          retention-days: 7
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         if: github.event_name != 'pull_request'
@@ -134,7 +154,7 @@ jobs:
           retention-days: 3
   deploy:
     needs: image
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.COMRADE_DEPLOY_ENABLED == 'true'
+    if: always() && needs.image.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.COMRADE_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 20
@@ -173,10 +193,8 @@ jobs:
               raise SystemExit('Public deployment did not reach the expected commit')
           PY
   deploy-beta:
-    # Merges into `beta` publish a pre-release; the BETA server (a second pull-deployer on the
-    # Project Comrade guest, COMRADE_CHANNEL=beta) deploys it for public testing.
     needs: image
-    if: github.ref == 'refs/heads/beta' && github.event_name == 'push'
+    if: always() && needs.image.result == 'success' && github.ref == 'refs/heads/beta' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
