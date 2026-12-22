@@ -87,11 +87,12 @@ const tmpC2 = new THREE.Color();
  * Instanced: the instance's translation places it, its X scale sizes it and
  * its colour tints it. `noise` breaks the disc into a billowing puff.
  */
-function spriteMaterial(additive: boolean, opacity: number, noise: number): THREE.ShaderMaterial {
+function spriteMaterial(additive: boolean, opacity: number, noise: number, upright = false): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, toneMapped: false,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     uniforms: { opacity: { value: opacity }, noise: { value: noise } },
+    defines: upright ? { UPRIGHT: 1 } : {},
     vertexShader: `
       varying vec2 vUv;
       varying vec3 vCol;
@@ -112,7 +113,11 @@ function spriteMaterial(additive: boolean, opacity: number, noise: number): THRE
         #endif
         vSeed = fract(dot(at, vec3(12.9898, 78.233, 37.719)));
         vec4 mv = modelViewMatrix * vec4(at, 1.0);
-        float a = vSeed * 6.2831;
+        #ifdef UPRIGHT
+          float a = 0.0;
+        #else
+          float a = vSeed * 6.2831;
+        #endif
         vec2 p = mat2(cos(a), -sin(a), sin(a), cos(a)) * position.xy;
         mv.xy += vec2(p.x * sc, p.y * sy);
         gl_Position = projectionMatrix * mv;
@@ -130,6 +135,11 @@ function spriteMaterial(additive: boolean, opacity: number, noise: number): THRE
         vec2 c = vUv - 0.5;
         float r = length(c) * 2.0;
         float billow = n2(vUv * 5.0 + vSeed * 17.0) * 0.6 + n2(vUv * 11.0 - vSeed * 9.0) * 0.4;
+        #ifdef UPRIGHT
+          // A tongue of flame: wide at the base, licking to a point, hot core.
+          c.x /= mix(1.0, 0.25, vUv.y);
+          r = length(vec2(c.x * 2.0, (vUv.y - 0.3) * 1.4));
+        #endif
         float edge = 1.0 - smoothstep(0.35 - noise * 0.25, 1.0, r + (billow - 0.5) * noise);
         if (edge <= 0.002) discard;
         // Lit from above: puffs are brighter on top, darker underneath.
@@ -765,7 +775,7 @@ export class FusionRenderer3D {
       shot: new Part(S, new THREE.SphereGeometry(0.05, 6, 4), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 128, false),
       blast: new Part(S, new THREE.PlaneGeometry(1.6, 1.6), spriteMaterial(true, 0.9, 0.35), 128, false),
       smoke: new Part(S, new THREE.PlaneGeometry(1.5, 1.5), spriteMaterial(false, 0.55, 0.6), 256, false),
-      fire: new Part(S, new THREE.ConeGeometry(0.3, 0.8, 7).translate(0, 0.4, 0), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending }), 64, false),
+      fire: new Part(S, new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), spriteMaterial(true, 0.95, 0.55, true), 256, false),
       /** Muzzle flashes, afterburners, beacons, sparks: additive light. */
       glow: new Part(S, new THREE.PlaneGeometry(1.8, 1.8), spriteMaterial(true, 1, 0), 256, false),
       /** A star-shaped flash for the first frames of a shot. */
@@ -906,7 +916,10 @@ export class FusionRenderer3D {
         }
         case 'flame': {
           const f = 0.7 + 0.3 * Math.sin(t * 1.3 + seed) * Math.sin(t * 0.7);
-          P.fire.push(compose(at.x, at.y, at.z, t * 0.3, size * 0.12 * f, size * 0.22 * f, size * 0.12 * f), tmpC.setRGB(1, 0.55 + 0.2 * f, 0.15));
+          for (let k = 0; k < 3; k++) {
+            const fk = 0.75 + 0.25 * Math.sin(t * (1.1 + k * 0.4) + seed + k * 2);
+            P.fire.push(compose(at.x + (k - 1) * 0.03 * size, at.y, at.z, 0, size * (0.16 - k * 0.03) * fk, size * (0.34 - k * 0.06) * fk, 1), tmpC.setRGB(1, 0.5 + 0.25 * k * fk, 0.12 + 0.1 * k));
+          }
           P.glow.push(compose(at.x, at.y + 0.05 * size, at.z, 0, size * 0.12, size * 0.12, size * 0.12), tmpC.setRGB(0.5 * f, 0.25 * f, 0.05));
           break;
         }
@@ -982,8 +995,15 @@ export class FusionRenderer3D {
       this.parts.smoke.push(compose(x + drift, top + ph * 1.1 * size, z + drift * 0.6, 0, s, s, s), tmpC.setRGB(g, g, g));
     }
     if (heavy) {
-      const f = 0.75 + 0.25 * Math.sin(tick * 0.9 + id);
-      this.parts.fire.push(compose(x, top - 0.1 * size, z, tick * 0.2, size * 0.5 * f, size * 0.6 * f, size * 0.5 * f), tmpC.setRGB(1, 0.45 + 0.2 * f, 0.1));
+      // Several licking tongues of flame with a hot core, each flickering on its own beat.
+      for (let k = 0; k < 4; k++) {
+        const f = 0.7 + 0.3 * Math.sin(tick * (0.8 + k * 0.37) + id + k * 1.9);
+        const ox = Math.sin(id * 2.3 + k * 1.7) * 0.18 * size, oz = Math.cos(id * 1.1 + k * 2.9) * 0.18 * size;
+        const hot = k === 3;
+        this.parts.fire.push(compose(x + (hot ? 0 : ox), top - 0.12 * size, z + (hot ? 0 : oz), 0,
+          size * (hot ? 0.22 : 0.3) * f, size * (hot ? 0.4 : 0.62) * f, 1),
+          hot ? tmpC.setRGB(1, 0.85, 0.45) : tmpC.setRGB(1, 0.38 + 0.2 * f, 0.08));
+      }
     }
   }
 
