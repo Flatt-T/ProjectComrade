@@ -121,6 +121,15 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to 6d3b… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // PW38 HUD: pure queries Game.placeBlock (canPlace is now defined as
+    // "no refusal") and Game.deployBlock, so the HUD can name the rule that
+    // refused a placement or an MCV deploy. No command, state or snapshot
+    // change. Engine-compat against 3fd8…: IDENTICAL on all three.
+    artifact: 'fa7d1f35e45ee72608d2022412ced1c76920aeed8227eb1aab31b4da1cdae858',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to 3fd8… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

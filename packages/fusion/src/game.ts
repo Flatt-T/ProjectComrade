@@ -12,6 +12,9 @@ import {
   type EconomyTuning, type PerimeterGroup, type SectDoctrine,
 } from './economy.js';
 
+/** PW38: the rule that refused a placement (see Game.placeBlock). */
+export type PlaceBlock = 'unknown' | 'compoundCap' | 'bounds' | 'occupied' | 'uneven' | 'corridor' | 'needsWater' | 'terrain' | 'concrete' | 'unit' | 'range';
+
 export type Command =
   | { t: 'move'; ids: number[]; x: number; y: number }
   | { t: 'attackMove'; ids: number[]; x: number; y: number }
@@ -1947,40 +1950,49 @@ export class Game {
 
   /** Placement check shared by the UI ghost, the AI and the place command. */
   canPlace(p: Player, item: string, x: number, y: number, ignoreRadius = false, ignoreUnit = 0): boolean {
+    return this.placeBlock(p, item, x, y, ignoreRadius, ignoreUnit) === null;
+  }
+
+  /**
+   * Why a footprint cannot be placed here, or null when it can. canPlace is
+   * defined by this one rule, so the ghost, the AI, the place command and the
+   * player-facing reason (PW38) can never disagree. Pure query: no state change.
+   */
+  placeBlock(p: Player, item: string, x: number, y: number, ignoreRadius = false, ignoreUnit = 0): PlaceBlock | null {
     const def = this.pack.structures[item];
-    if (!def) return false;
+    if (!def) return 'unknown';
     // Compound cap (PW23): a player may hold at most maxCompounds construction
     // yards. Checked here so the placement ghost, the AI and the place command
     // all see the same answer.
     if (this.mmo && def.constructionYard && this.mmo.maxCompounds > 0
-      && this.compoundCount(p) >= this.mmo.maxCompounds) return false;
+      && this.compoundCount(p) >= this.mmo.maxCompounds) return 'compoundCap';
     const level = this.map.height && inBounds(this.map, x, y) ? this.map.height[y * this.map.w + x] : 0;
     for (let cy = y; cy < y + def.h; cy++) for (let cx = x; cx < x + def.w; cx++) {
-      if (!inBounds(this.map, cx, cy)) return false;
+      if (!inBounds(this.map, cx, cy)) return 'bounds';
       const i = cy * this.map.w + cx;
-      if (this.map.occupied[i]) return false;
+      if (this.map.occupied[i]) return 'occupied';
       // F3D: a footprint stands on one level — never straddling a cliff or ramp step.
-      if (this.map.height && this.map.height[i] !== level) return false;
+      if (this.map.height && this.map.height[i] !== level) return 'uneven';
       // F3D: bridge decks, approaches and repair huts stay open infrastructure.
-      if (this.map.corridor?.[i] || this.map.deck?.[i]) return false;
-      if (this.refuges.length && this.refuges.some(r => r.berth === i)) return false;
+      if (this.map.corridor?.[i] || this.map.deck?.[i]) return 'corridor';
+      if (this.refuges.length && this.refuges.some(r => r.berth === i)) return 'corridor';
       // Shipyards float; everything else needs dry, buildable ground.
-      if (def.onWater ? !isWater(this.pack, this.map, i) : !buildableTerrain(this.pack, this.map, i)) return false;
-      if (def.floor && this.map.concrete[i]) return false;
-      if (!def.floor && this.unitInCell(i, ignoreUnit)) return false;
+      if (def.onWater ? !isWater(this.pack, this.map, i) : !buildableTerrain(this.pack, this.map, i)) return def.onWater ? 'needsWater' : 'terrain';
+      if (def.floor && this.map.concrete[i]) return 'concrete';
+      if (!def.floor && this.unitInCell(i, ignoreUnit)) return 'unit';
     }
-    if (ignoreRadius) return true;
+    if (ignoreRadius) return null;
     // Shipyards reach further: the coast is rarely right beside a base.
     const r = this.pack.buildRadius + (def.onWater ? 6 : 0);
     for (const e of this.entities.values()) {
       if (e.owner !== p.slot || e.kind !== 'structure' || e.hp <= 0) continue;
-      if (x <= e.cx + e.w - 1 + r && x + def.w - 1 >= e.cx - r && y <= e.cy + e.h - 1 + r && y + def.h - 1 >= e.cy - r) return true;
+      if (x <= e.cx + e.w - 1 + r && x + def.w - 1 >= e.cx - r && y <= e.cy + e.h - 1 + r && y + def.h - 1 >= e.cy - r) return null;
     }
     // Concrete laid next to existing concrete also extends the build area (Dune).
     if (def.floor) for (let cy = y - 1; cy <= y + def.h; cy++) for (let cx = x - 1; cx <= x + def.w; cx++) {
-      if (inBounds(this.map, cx, cy) && this.map.concrete[cy * this.map.w + cx]) return true;
+      if (inBounds(this.map, cx, cy) && this.map.concrete[cy * this.map.w + cx]) return null;
     }
-    return false;
+    return 'range';
   }
 
   private place(p: Player, item: string, x: number, y: number) {
@@ -2058,6 +2070,21 @@ export class Game {
    * PW28: the construction-yard def a player's MCV deploys into on the
    * universal pack — the first allowed yard by id (deterministic).
    */
+  /**
+   * PW38: why this MCV cannot set up its construction yard where it stands, or
+   * null when it can. Mirrors deploy() exactly (same yard type, footprint and
+   * placement rule) so the HUD can explain a refusal. Pure query.
+   */
+  deployBlock(u: Entity): PlaceBlock | null {
+    const def = this.unitDef(u);
+    if (!def.deploysTo) return 'unknown';
+    const yardType = (def.deploysTo === 'yard' ? this.playerYardType(u.owner) : undefined) ?? def.deploysTo;
+    const s = yardType ? this.pack.structures[yardType] : undefined;
+    if (!yardType || !s) return 'unknown';
+    const cx = toCell(u.x) - (s.w >> 1), cy = toCell(u.y) - (s.h >> 1);
+    return this.placeBlock(this.players[u.owner], yardType, cx, cy, true, u.id);
+  }
+
   private playerYardType(owner: number): string | undefined {
     const p = this.players[owner];
     if (!p?.allowedDefs) return undefined;

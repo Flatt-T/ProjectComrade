@@ -22,8 +22,10 @@ import type {
   MmoAllianceResponse, MmoLadderResponse, MmoLoadoutCatalogue, MmoObjectivesResponse, MmoPlayersResponse,
   MmoProtectionResponse, MmoTradeOffersResponse, MmoTransfersResponse,
 } from './api';
-import { typingIn } from './help';
+import { enterBattleHelp, toggleHelp, typingIn } from './help';
 import { WalletPanel } from './WalletPanel';
+import { PLACE_TEXT, itemName, nextStep } from './pw-hud';
+import './pw-hud.css';
 
 type Mode = 'normal' | 'place' | 'repair' | 'attackMove' | 'super' | 'sell';
 const ALL_TABS: { id: QueueKind; label: string }[] = [
@@ -52,6 +54,13 @@ const NOTE_TEXT: Record<MmoNotificationKind, string> = {
 interface UiState {
   tick: number; credits: number; storage: number; powerGen: number; powerUse: number;
   options: Record<string, string[]>; costs: Record<string, number>;
+  /** PW38: each production queue, as the sidebar shows it. */
+  queues: Record<string, { items: string[]; paid: number; ready: boolean }>;
+  names: Record<string, string>;
+  /** PW38: a powered radar stands (same rule as the skirmish minimap). */
+  radar: boolean;
+  /** PW38: the one next action the player should take, or null. */
+  next: string | null;
   selection: { name: string; hp: number; max: number; count: number; own: boolean; structure: boolean; id: number; packed: boolean; packable: boolean } | null;
   status: string; connected: boolean; slot: number;
   supers: { id: number; name: string; frac: number; ready: boolean }[];
@@ -185,6 +194,10 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
   const connRef = useRef<MmoConnection | null>(null);
   const mode = useRef<Mode>('normal');
   const placing = useRef<string | null>(null);
+  /** PW38: the floating placement verdict that follows the cursor. */
+  const placeHint = useRef<HTMLDivElement>(null);
+  // The floating support launcher would cover the sidebar; Help lives in the tools grid instead (as in skirmish).
+  useEffect(() => enterBattleHelp(), []);
   const superId = useRef(0);
   const superFrom = useRef<{ x: number; y: number } | null>(null);
   const pointer = useRef({ x: 0, y: 0, inside: false, down: false, sx: 0, sy: 0, dragging: false });
@@ -377,7 +390,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
       },
       onError: (code, message) => flash(`${code}: ${message}`),
       onStatus: connected => {
-        setUi(u => u ? { ...u, connected } : { tick: 0, credits: 0, storage: 0, powerGen: 0, powerUse: 0, options: {}, costs: {}, selection: null, status: connected ? '' : 'Reconnecting…', connected, slot, supers: [], recovering: false });
+        setUi(u => u ? { ...u, connected } : { tick: 0, credits: 0, storage: 0, powerGen: 0, powerUse: 0, options: {}, costs: {}, queues: {}, names: {}, radar: false, next: null, selection: null, status: connected ? '' : 'Reconnecting…', connected, slot, supers: [], recovering: false });
       },
     });
     conn.subscribe(regionId);
@@ -547,13 +560,28 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         if (mode.current === 'place' && placing.current) {
           const def = r.game.pack.structures[placing.current];
           const cell = r.renderer.screenToCell(p.x, p.y);
-          r.renderer.ghost = { item: placing.current, x: cell.x - ((def.w - 1) >> 1), y: cell.y - ((def.h - 1) >> 1) };
-        } else r.renderer.ghost = null;
+          const gx = cell.x - ((def.w - 1) >> 1), gy = cell.y - ((def.h - 1) >> 1);
+          r.renderer.ghost = { item: placing.current, x: gx, y: gy };
+          const hint = placeHint.current, me = r.game.players[r.session.slot];
+          if (hint && me) {
+            const why = r.game.placeBlock(me, placing.current, gx, gy);
+            const text = why ? PLACE_TEXT[why] : `Place ${itemName(r.game.pack, placing.current)} — click · Esc cancels`;
+            if (hint.textContent !== text) hint.textContent = text;
+            hint.className = `pw-place-hint ${why ? 'bad' : 'ok'}`;
+            hint.style.display = p.inside ? 'block' : 'none';
+            hint.style.transform = `translate(${Math.round(p.x + 16)}px, ${Math.round(p.y + 18)}px)`;
+          }
+        } else {
+          r.renderer.ghost = null;
+          if (placeHint.current && placeHint.current.style.display !== 'none') placeHint.current.style.display = 'none';
+        }
         for (const id of [...r.renderer.selected]) { const e = r.game.entities.get(id); if (!e || e.hp <= 0) r.renderer.selected.delete(id); }
         if (r.renderer.beyondDecks !== borderDecks) r.renderer.beyondDecks = borderDecks;
         r.renderer.draw(alpha);
         drawBorderContacts(r.renderer);
-        if (now - mmTimer > 200 && minimap.current) { mmTimer = now; r.renderer.drawMinimap(minimap.current, false); }
+        const mySlot = r.session.slot;
+        const radar = [...r.game.entities.values()].some(e => e.owner === mySlot && e.kind === 'structure' && e.hp > 0 && r.game.pack.structures[e.type]?.radar) && !r.game.lowPower(mySlot);
+        if (now - mmTimer > 200 && minimap.current) { mmTimer = now; r.renderer.drawMinimap(minimap.current, radar); }
         if (now - uiTimer > 250) {
           uiTimer = now;
           const g = r.game, me = g.players[r.session.slot];
@@ -565,6 +593,30 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
               options[t.id] = [...list];
               for (const item of list) costs[item] = g.costOf(item, me);
             }
+            const queues: UiState['queues'] = {};
+            const names: Record<string, string> = {};
+            let readyToPlace: string | null = null, building = false;
+            for (const t of ALL_TABS) {
+              const q = me.queues[t.id];
+              queues[t.id] = { items: [...q.items], paid: q.paid, ready: q.ready };
+              if (q.items.length) building = true;
+              if (q.ready && q.items[0] && (t.id === 'structure' || t.id === 'defense')) readyToPlace = itemName(g.pack, q.items[0]);
+              for (const item of [...options[t.id], ...q.items]) names[item] ??= itemName(g.pack, item);
+            }
+            let structures = 0, mcvs = 0, hasRefinery = false;
+            for (const e of g.entities.values()) {
+              if (e.owner !== me.slot || e.hp <= 0) continue;
+              if (e.kind === 'structure') {
+                const sd = g.pack.structures[e.type];
+                if (sd && !sd.floor && !sd.wall) structures++;
+                if (sd?.refinery) hasRefinery = true;
+              } else if (g.pack.units[e.type]?.deploysTo) mcvs++;
+            }
+            const next = nextStep({
+              connected: conn.connected, recovering: me.recovering === true, structures, mcvs,
+              powerGen: me.powerGen, powerUse: me.powerUse, hasRefinery, readyToPlace,
+              placing: mode.current === 'place', canTrainInfantry: options.infantry.length > 0, building,
+            });
             const sel = [...r.renderer.selected].map(id => g.entities.get(id)).filter((e): e is Entity => !!e);
             const first = sel[0];
             const fd = first ? (first.kind === 'unit' ? g.pack.units[first.type] : g.pack.structures[first.type]) : undefined;
@@ -581,7 +633,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
             }
             setUi({
               tick: g.tick, credits: me.credits, storage: me.storage, powerGen: me.powerGen, powerUse: me.powerUse,
-              options, costs,
+              options, costs, queues, names, radar, next,
               selection: first ? { name: (fd?.name ?? first.type) + (first.kind === 'unit' ? RANKS[first.rank] ?? '' : ''), hp: first.hp, max: first.maxHp, count: sel.length, own: first.owner === r.session.slot, structure: first.kind === 'structure', id: first.id, packed: !!first.packedType, packable } : null,
               status: conn.connected ? '' : 'Reconnecting…', connected: conn.connected, slot: r.session.slot, supers,
               recovering: me.recovering === true,
@@ -652,7 +704,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
       if (key === 's') { const ids = sel(); if (ids.length) session.issue({ t: 'stop', ids }); }
       else if (key === 'g') { const ids = sel(); if (ids.length) session.issue({ t: 'guard', ids }); }
       else if (key === 'x') { const ids = sel(); if (ids.length) session.issue({ t: 'scatter', ids }); }
-      else if (key === 'd') { const ids = sel(); if (ids.length) session.issue({ t: 'deploy', ids }); }
+      else if (key === 'd') { const ids = sel(); if (ids.length && deployable(ids)) session.issue({ t: 'deploy', ids }); }
       else if (key === 'a') { if (sel().length) { mode.current = 'attackMove'; setModeView('attackMove'); } }
       else if (key === 'r') { mode.current = 'repair'; setModeView('repair'); }
       else if (key === 'v') { mode.current = 'sell'; setModeView('sell'); }
@@ -742,6 +794,46 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
       setNotes(ns => ns.map(n => ({ ...n, readAt: n.readAt ?? new Date().toISOString() })));
       void api.mmoMarkNotificationsRead(unread).catch(() => undefined);
     }
+  }
+
+  /**
+   * PW38: an MCV refused by the engine only shows a 'denied' flash; say why
+   * (same rule as Game.deploy) and keep the order unsent. Other deployables
+   * (stances, transports) are never blocked here.
+   */
+  function deployable(ids: number[]): boolean {
+    const r = rig.current; if (!r) return false;
+    const mcvs = ids.map(id => r.game.entities.get(id)).filter((e): e is Entity => !!e && !!r.game.pack.units[e.type]?.deploysTo);
+    if (!mcvs.length || mcvs.length < ids.length) return true;
+    const blocked = mcvs.map(e => r.game.deployBlock(e));
+    if (blocked.some(b => b === null)) return true;
+    flashNotice(`Can't set up here: ${PLACE_TEXT[blocked[0]!].replace(/^./, c => c.toLowerCase())}. Move the MCV to open, level ground.`);
+    return false;
+  }
+
+  /** PW38: queue an item, or arm placement once a structure is ready (as the skirmish sidebar does). */
+  function clickItem(item: string, queue: QueueKind) {
+    const r = rig.current; if (!r) return;
+    const q = r.game.players[r.session.slot]?.queues[queue];
+    if ((queue === 'structure' || queue === 'defense') && q?.ready && q.items[0] === item) { placing.current = item; setMode('place'); return; }
+    if ((queue === 'structure' || queue === 'defense') && q?.items.length && q.items[0] !== item) {
+      flashNotice(`Finish or cancel ${itemName(r.game.pack, q.items[0]!)} first — right-click it to cancel.`); return;
+    }
+    r.session.issue({ t: 'build', item });
+  }
+  function cancelItem(ev: React.MouseEvent, item: string) {
+    ev.preventDefault();
+    const r = rig.current; if (!r) return;
+    if (placing.current === item) setMode('normal');
+    r.session.issue({ t: 'cancel', item });
+  }
+  /** Radar: click, or press and drag, to move the view. */
+  function onMinimap(ev: React.PointerEvent) {
+    const r = rig.current; if (!r || !ui?.radar || !minimap.current) return;
+    if (ev.type === 'pointermove' && !ev.buttons) return;
+    if (ev.type === 'pointerdown') minimap.current.setPointerCapture?.(ev.pointerId);
+    const rect = minimap.current.getBoundingClientRect();
+    r.renderer.minimapJump(Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)), Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)));
   }
 
   function setMode(m: Mode) {
@@ -964,8 +1056,9 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     if (mode.current === 'place' && placing.current) {
       const item = placing.current, def = pack.structures[item];
       const px = cell.x - ((def.w - 1) >> 1), py = cell.y - ((def.h - 1) >> 1);
-      if (game.canPlace(me, item, px, py)) { session.issue({ t: 'place', item, x: px, y: py }); setMode('normal'); }
-      else setNotice('Cannot deploy here');
+      const why = game.placeBlock(me, item, px, py);
+      if (!why) { session.issue({ t: 'place', item, x: px, y: py }); setMode('normal'); }
+      else flashNotice(PLACE_TEXT[why]);
       return;
     }
     if (mode.current === 'super' && superId.current) {
@@ -1063,7 +1156,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     }
     if (target && target.owner === session.slot) {
       if (target.kind === 'unit' && renderer.selected.has(target.id) && renderer.selected.size === 1 && pack.units[target.type].deploysTo) {
-        session.issue({ t: 'deploy', ids: [target.id] }); return;
+        if (deployable([target.id])) session.issue({ t: 'deploy', ids: [target.id] }); return;
       }
       if (mods.shift && target.kind === 'unit') { if (renderer.selected.has(target.id)) renderer.selected.delete(target.id); else renderer.selected.add(target.id); }
       else renderer.selected = new Set([target.id]);
@@ -1100,7 +1193,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     mark('#7dff7a');
   }
 
-  return <div className="fusion-battle">
+  return <div className="fusion-battle pw-hud">
     <div ref={stage} className="battle-stage">
       <canvas ref={canvas} className="battle-canvas" onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp}
         onDoubleClick={ev => {
@@ -1112,7 +1205,12 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
           }
         }}
         onContextMenu={onContextMenu} onWheel={onWheel} />
-      <canvas ref={minimap} className="minimap" width={180} height={180} />
+      <div className={`pw-minimap${ui?.radar ? ' live' : ''}`}>
+        <canvas ref={minimap} className="minimap" width={180} height={180} onPointerDown={onMinimap} onPointerMove={onMinimap}
+          title={ui?.radar ? 'Radar — click or drag to move the view' : undefined} />
+        {!ui?.radar && <span className="pw-minimap-off">Radar offline<small>Build a radar and keep it powered</small></span>}
+      </div>
+      <div ref={placeHint} className="pw-place-hint" style={{ display: 'none' }} aria-live="polite" />
       {notice && <div className="notice">{notice}</div>}
       {!ui && <div className="notice">Entering the persistent world…</div>}
       {away && <div className="settle-overlay">
@@ -1190,42 +1288,44 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     <aside className="sidebar">
       <div className="res-bar">
         {ui && <>
-          <span className="res credits">⬡ {ui.credits}</span>
-          <span className="res">⚡ {ui.powerGen}/{ui.powerUse}</span>
-          <span className="res store">▣ {ui.storage}</span>
-          <span className="res tick">t{ui.tick}</span>
+          <span className="res credits" title="Credits"><i>⬡</i>{ui.credits.toLocaleString()}<small>credits</small></span>
+          <span className={`res power${ui.powerUse > ui.powerGen ? ' low' : ''}`} title="Power: generated / used"><i>⚡</i>{ui.powerGen}/{ui.powerUse}<small>power</small></span>
+          <span className="res store" title={`Storage · tick ${ui.tick}`}><i>▣</i>{ui.storage.toLocaleString()}<small>storage</small></span>
         </>}
         <span className={`conn ${ui?.connected ? 'ok' : 'bad'}`}>{ui?.connected ? 'LIVE' : 'OFFLINE'}</span>
         {ui?.recovering && <span className="res recovering">RECOVERY</span>}
-        <button className="notify-bell" onClick={openNotes} title="Notifications">
+        <button className="notify-bell" onClick={openNotes} data-label="Alerts" title="Notifications">
           {'\u{1F514}'}{notes.some(n => n.readAt === null) ? ' •' : ''}
         </button>
-        <button className="notify-bell" onClick={() => setShowShield(v => !v)} title="Compound shield">
+        <button className="notify-bell" onClick={() => setShowShield(v => !v)} data-label="Shield" title="Compound shield">
           {'\u{1F6E1}'}
         </button>
-        <button className="notify-bell" onClick={() => setShowTrade(v => !v)} title="Trade offers">
+        <button className="notify-bell" onClick={() => setShowTrade(v => !v)} data-label="Trade" title="Trade offers">
           {'\u{1F91D}'}{offers && offers.incoming.length ? ' •' : ''}
         </button>
-        <button className="notify-bell" onClick={() => setShowPlayers(v => !v)} title="Players & barter">
+        <button className="notify-bell" onClick={() => setShowPlayers(v => !v)} data-label="Players" title="Players & barter">
           {'\u{1F465}'}
         </button>
-        {ui?.economy && <button className="notify-bell" onClick={() => setShowLand(v => !v)} title="Sect doctrine and territory">
+        {ui?.economy && <button className="notify-bell" onClick={() => setShowLand(v => !v)} data-label="Land" title="Sect doctrine and territory">
           {'\u{1F3F0}'}{ui.economy.claimCells ? ' •' : ''}
         </button>}
-        {walletOn && <button className={`notify-bell${showWallet ? ' on' : ''}`} onClick={() => setShowWallet(v => !v)} title="Wallet: move credits to and from your own Stellar wallet">
+        {walletOn && <button className={`notify-bell${showWallet ? ' on' : ''}`} onClick={() => setShowWallet(v => !v)} data-label="Wallet" title="Wallet: move credits to and from your own Stellar wallet">
           {'\u{1F45B}'}
         </button>}
-        <button className="notify-bell" onClick={() => setShowAlliance(v => !v)} title="Alliance">
+        <button className="notify-bell" onClick={() => setShowAlliance(v => !v)} data-label="Alliance" title="Alliance">
           {'\u2691'}{alliance?.invites.length ? ' •' : ''}
         </button>
-        <button className={`notify-bell${view3d ? ' on' : ''}`} disabled={!gl} onClick={() => void toggleView()} aria-pressed={view3d}
+        <button className={`notify-bell${view3d ? ' on' : ''}`} disabled={!gl} onClick={() => void toggleView()} aria-pressed={view3d} data-label="View"
           title={gl ? 'Switch between the 2D and 3D world view (F3). In 3D: [ and ] rotate, backslash resets north.' : '3D needs WebGL2, which this browser has not enabled'}>
           {view3d ? '3D' : '2D'}
         </button>
-        <button className={`notify-bell${showMap ? ' on' : ''}`} onClick={() => { setShowMap(v => !v); void loadWorldMap(); }} title="World map">
+        <button className={`notify-bell${showMap ? ' on' : ''}`} onClick={() => { setShowMap(v => !v); void loadWorldMap(); }} data-label="Map" title="World map">
           {'🗺'}
         </button>
-        <button className="notify-bell" onClick={() => setShowTransfer(v => !v)} title="Units crossing the frontier">
+        <button className="notify-bell" onClick={() => { if (!toggleHelp()) flashNotice('Help is still loading'); }} data-label="Help" title="Help, problem reports and requests">
+          ?
+        </button>
+        <button className="notify-bell" onClick={() => setShowTransfer(v => !v)} data-label="Crossing" title="Units crossing the frontier">
           {'\u27A1'}{transfers && transfers.transfers.length ? ' •' : ''}
         </button>
       </div>
@@ -1553,20 +1653,37 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
           </div>
         ))}
       </div>}
+      {ui?.next && <div className="pw-next" role="status"><b>Next</b><span>{ui.next}</span></div>}
       <div className="tabs">
-        {ALL_TABS.map(t => <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>{t.label}</button>)}
+        {ALL_TABS.map(t => {
+          const n = ui?.options[t.id]?.length ?? 0, q = ui?.queues[t.id];
+          return <button key={t.id} className={`${tab === t.id ? 'on' : ''}${n ? '' : ' empty'}${q?.ready ? ' ready' : ''}`}
+            onClick={() => setTab(t.id)} title={n ? `${t.label}: ${n} available` : `${t.label}: nothing available yet`}>
+            {t.label}{q?.ready ? <i className="pw-dot" aria-label="ready" /> : q?.items.length ? <i className="pw-dot busy" aria-label="building" /> : null}
+          </button>;
+        })}
       </div>
       <div className="build-list">
         {ui && (ui.options[tab] ?? []).map(item => {
-          const cost = ui.costs[item] ?? 0;
-          const afford = !cost || ui.credits >= cost;
-          return <button key={item} disabled={!afford}
-            className={placing.current === item ? 'on' : ''}
-            onClick={() => { placing.current = item; setMode('place'); }}>
+          const cost = ui.costs[item] ?? 0, name = ui.names[item] ?? item;
+          const q = ui.queues[tab], active = q?.items[0] === item;
+          const count = q?.items.filter(i => i === item).length ?? 0;
+          const ready = active && !!q?.ready;
+          const progress = active && !ready ? Math.min(1, (q?.paid ?? 0) / Math.max(1, cost)) : 0;
+          const short = !count && !!cost && ui.credits < cost;
+          return <button key={item} data-item={item}
+            className={`pw-item${placing.current === item ? ' on' : ''}${ready ? ' ready' : ''}${short ? ' short' : ''}`}
+            title={`${name} — ${cost.toLocaleString()} credits${short ? ' (not enough credits yet)' : ''}. Click to ${ready ? 'place' : 'build'}; right-click to cancel.`}
+            onClick={() => clickItem(item, tab)} onContextMenu={ev => cancelItem(ev, item)}>
             <Icon game={rig.current?.game} item={item} color="#7dff7a" accent="#0a2a12" />
-            {item.replace(/^(upgrade|starport):/, '')}
+            {active && !ready && <span className="pw-progress" style={{ width: `${Math.round(progress * 100)}%` }} />}
+            <span className="pw-item-name">{ready ? 'READY — place' : name}</span>
+            <span className="pw-item-cost">{active && !ready ? `${Math.round(progress * 100)}%` : cost.toLocaleString()}</span>
+            {count > 1 && <span className="pw-item-count">×{count}</span>}
           </button>;
         })}
+        {ui && !ui.options[tab]?.length && <p className="pw-empty">{tab === 'structure' || tab === 'defense'
+          ? 'Deploy your MCV to start building.' : 'Build the matching factory to unlock this tab.'}</p>}
       </div>
       {ui?.selection && <div className="selection">
         <b>{ui.selection.name}</b>
