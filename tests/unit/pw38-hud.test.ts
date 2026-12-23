@@ -97,6 +97,8 @@ describe('nextStep', () => {
   it('never offers to place a READY building when no base is left to place it by', () => {
     expect(nextStep({ ...base, readyToPlace: 'Power Plant', structures: 0, mcvs: 1 })).toMatch(/MCV/);
     expect(nextStep({ ...base, readyToPlace: 'Power Plant', structures: 0, mcvs: 0, recovering: true })).toMatch(/on its way/);
+    // Before recovery is granted the client cannot tell home from elsewhere: never tell a player at home to leave.
+    expect(nextStep({ ...base, structures: 0, mcvs: 0 })).toMatch(/home compound a protected MCV arrives/);
   });
   it('points at a finished building before anything else', () =>
     expect(nextStep({ ...base, readyToPlace: 'Power Plant', powerGen: 0 })).toMatch(/Power Plant is ready/));

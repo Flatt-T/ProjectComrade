@@ -60,7 +60,8 @@ export function nextStep(f: HudFacts): string | null {
   if (f.readyToPlace && f.structures > 0) return `${f.readyToPlace} is ready — choose it in the build list, then click the map to place it.`;
   if (f.structures === 0) {
     if (f.mcvs > 0) return 'Select your MCV, then click it again (or press D) to set up your construction yard.';
-    return f.recovering ? 'Protected recovery: your MCV is on its way back to your compound.' : 'You have no base here. Leave the region to return to your home compound.';
+    return f.recovering ? 'Protected recovery: your MCV is on its way back to your compound.'
+      : 'No base stands here. At your home compound a protected MCV arrives within moments; anywhere else, leave to return home.';
   }
   if (f.recovering) {
     if (f.powerGen <= 0 && !f.building) return 'Protected recovery: build a power plant, then barracks. Recovery ends by itself once both stand.';

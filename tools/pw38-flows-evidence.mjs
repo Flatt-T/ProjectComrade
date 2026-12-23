@@ -47,7 +47,10 @@ const shot = async (name, note = '') => {
   steps.push({ step: name, note, file: path.basename(file) });
   console.log(`${name}: ${note}`);
 };
+// PW38_ONLY=crossing,... runs just those steps (settling and deploying always run).
+const ONLY = process.env.PW38_ONLY ? new Set(['settled', 'deployed', ...process.env.PW38_ONLY.split(',')]) : null;
 const step = async (name, fn) => {
+  if (ONLY && !ONLY.has(name)) return true;
   try { const note = await fn(); await shot(name, note ?? ''); return true; }
   catch (e) { await shot(name, `FAILED: ${String(e.message ?? e).split('\n')[0]}`); return false; }
 };
@@ -132,9 +135,13 @@ async function deployMcv() {
 /** Queue a structure from the sidebar, wait for READY, place it on the first allowed cell near the yard. */
 async function buildAndPlace(match, label) {
   await page.locator('.pw-hud .tabs button', { hasText: 'Base' }).click();
-  const card = page.locator('.pw-item', { hasText: match }).first();
-  await card.waitFor({ timeout: 15000 });
-  await card.click();
+  // A building finished before the base fell stays READY: place that instead of buying another.
+  const already = await ev(m => { const { game, session } = window.__comradeWorld; const q = Object.values(game.players[session.slot].queues).find(q => q.ready); return !!q && (game.pack.structures[q.items[0]]?.name ?? '').includes(m); }, match);
+  if (!already) {
+    const card = page.locator('.pw-item', { hasText: match }).first();
+    await card.waitFor({ timeout: 15000 });
+    await card.click();
+  }
   await waitFor(sel => [...document.querySelectorAll(sel)].some(b => /READY/.test(b.textContent ?? '')), '.pw-item', 180000);
   await page.locator('.pw-item.ready').first().click();
   const cell = await ev(() => {
@@ -221,20 +228,25 @@ await step('crossing', async () => {
     const { game } = window.__comradeWorld;
     const e = game.entities.get(id);
     const cx = Math.floor(e.x / 256), cy = Math.floor(e.y / 256);
-    const opts = [{ x: 0, y: cy }, { x: game.map.w - 1, y: cy }, { x: cx, y: 0 }, { x: cx, y: game.map.h - 1 }];
+    const { w, h } = game.map, opts = [];
+    for (let k = 1; k < 8; k++) {
+      const fx = Math.round(w * k / 8), fy = Math.round(h * k / 8);
+      opts.push({ x: 0, y: fy }, { x: w - 1, y: fy }, { x: fx, y: 0 }, { x: fx, y: h - 1 });
+    }
     return opts.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy));
   }, u.id);
   const refused = [];
-  for (const edge of edges) {
+  // A single-region test world has no land beyond any edge: then this step records the refusal only.
+  for (const edge of edges.slice(0, 6)) {
     await ev(id => { window.__comradeWorld.renderer.selected = new Set([id]); }, u.id);
-    await ev(([x, y]) => window.__comradeWorld.renderer.centerOn(x, y), [edge.x, edge.y]);
+    await ev(([x, y]) => window.__comradeWorld.renderer.centerOn((x + 0.5) * 256, (y + 0.5) * 256), [edge.x, edge.y]);
     await page.waitForTimeout(600);
     const p = await canvasPoint((edge.x + 0.5) * 256, (edge.y + 0.5) * 256);
     await page.mouse.click(p.x, p.y);
     await park();
     await page.waitForTimeout(2000);
     const notice = await text('.notice');
-    if (/end of the world|not open|cannot reach/i.test(notice)) { refused.push(`${edge.x},${edge.y}: "${notice}"`); await shot('crossing-refused', notice); continue; }
+    if (!/Moving on across/i.test(notice) || /end of the world|not open|No way across|bridge is down/i.test(notice)) { refused.push(`${edge.x},${edge.y}: "${notice}"`); if (refused.length <= 3) await shot('crossing-refused', notice); continue; }
     await waitFor(id => !window.__comradeWorld.game.entities.get(id), u.id, 240000).catch(() => {});
     const gone = await ev(id => !window.__comradeWorld.game.entities.get(id), u.id);
     await page.getByRole('button', { name: /crossing/i }).first().click().catch(() => {});
