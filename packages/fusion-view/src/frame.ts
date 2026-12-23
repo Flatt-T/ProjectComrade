@@ -54,6 +54,10 @@ export interface EntityViewV1 {
   readonly born: number;
   /** Ground unit standing on an intact bridge deck (drawn at deck height). */
   readonly onDeck: boolean;
+  /** Ticks since this entity last fired its weapon (presentation: recoil, muzzle flash); -1 when not recently. */
+  readonly fired: number;
+  /** Has a target it is engaging (presentation: aiming pose). */
+  readonly attacking: boolean;
   readonly tags: readonly string[];
 }
 
@@ -251,6 +255,10 @@ export function buildRenderFrame(game: Game, viewer: number, opts: FrameOptions 
     if (e.repairing) tags.push('repairing');
     if (e.c4At) tags.push('charged');
     if (e.cargo > 0) tags.push('laden');
+    if (e.hstate === 'gather') tags.push('harvesting');
+    const wid = unit?.weapon ?? sdef?.weapon;
+    const rof = wid ? game.pack.weapons[wid]?.rof ?? 0 : 0;
+    const fired = rof > 0 && e.cooldown > 0 ? rof - e.cooldown : -1;
     entities.push(Object.freeze({
       id: e.id, type: e.type, kind: e.kind, unitKind,
       owner: e.owner, relation: observer ? (e.owner < 0 ? 'neutral' : 'enemy') : relationOf(game, viewer, e.owner),
@@ -267,6 +275,7 @@ export function buildRenderFrame(game: Game, viewer: number, opts: FrameOptions 
       harvester: !!unit?.harvester,
       rank: e.rank, born: e.born,
       onDeck: !!deckOf(game, e) && unitKind !== 'aircraft' && unitKind !== 'naval',
+      fired, attacking: !!e.target,
       tags: Object.freeze(tags),
     }));
   }

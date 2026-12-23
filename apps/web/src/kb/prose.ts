@@ -140,4 +140,5 @@ export const PERSISTENT_WORLD = [
   p('Turn on in-app, email or push alerts in the notifications panel. You can be told when your compound is under attack, when your shield is ending, when you have a trade offer, and when an ally calls for help. When you come back, the away report lists what happened while you were offline.'),
   h2('View and controls'),
   p('The controls are the same as in a Fusion match. Press F3 to switch between the 2D and 3D view. In 3D, the [ and ] keys rotate the view and backslash turns it back to north.'),
+  p('In 3D you can zoom right down to ground level to watch troops march, turrets track and buildings work. Page Up and Page Down tilt the view. Select a unit and press F to follow it with the camera. Press F again, or Escape, to stop following.'),
 ].join('\n');

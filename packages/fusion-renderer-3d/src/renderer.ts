@@ -11,13 +11,14 @@
 // each definition's role and stats (models.ts); the landscape adds presented
 // relief, water depth, forests and colour to the simulation's map (terrain.ts).
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SUB, buildLandscape, type Landscape } from './terrain.js';
-import { sceneryParts, structureArchetype, structureParts, unitArchetype, unitParts, type ModelParts } from './models.js';
+import { sceneryParts, structureArchetype, structureParts, unitArchetype, unitParts, type Emitter, type ModelParts, type RigPart, type V3 } from './models.js';
 import { LEPTONS } from '../../fusion/src/core.js';
 import type { Entity, Game } from '../../fusion/src/game.js';
 import {
   type EntityViewV1, type MapViewV1, type OrbitCamera, type RenderFrameV1,
-  WATER_SURFACE, buildMapView, buildRenderFrame, cellAt, clampOrbit, deckHeightFor, eyeOf, facingYaw, hexRgb, screenAxes,
+  DIST_MIN, PITCH_MIN, WATER_SURFACE, buildMapView, buildRenderFrame, cellAt, clampOrbit, deckHeightFor, eyeOf, facingYaw, hexRgb, screenAxes,
 } from '../../fusion-view/src/index.js';
 import type { SpanCondition } from '../../fusion/src/bridges.js';
 import { worldTerrainAt } from '../../fusion/src/worldgen.js';
@@ -29,6 +30,8 @@ export interface Ghost { item: string; x: number; y: number }
 const PX = 32;
 /** Camera distance (cells) at zoom 1. */
 const BASE_DIST = 26;
+/** Below this camera distance the view starts lowering towards a close-up angle. */
+const CLOSE_DIST = 12;
 
 const UP = new THREE.Vector3(0, 1, 0);
 const BRIDGE_PARTS = new Set(['bridgeDeck', 'rail', 'pier', 'scaffold', 'hut', 'hutRoof']);
@@ -77,6 +80,132 @@ const tmpP = new THREE.Vector3();
 const tmpS = new THREE.Vector3();
 const tmpC = new THREE.Color();
 const tmpV = new THREE.Vector3();
+const tmpC2 = new THREE.Color();
+
+/**
+ * Soft round particles (smoke, steam, dust, glows) that always face the camera.
+ * Instanced: the instance's translation places it, its X scale sizes it and
+ * its colour tints it. `noise` breaks the disc into a billowing puff.
+ */
+function spriteMaterial(additive: boolean, opacity: number, noise: number, upright = false): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, toneMapped: false,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    uniforms: { opacity: { value: opacity }, noise: { value: noise } },
+    defines: upright ? { UPRIGHT: 1 } : {},
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vCol;
+      varying float vSeed;
+      void main() {
+        vUv = uv;
+        #ifdef USE_INSTANCING_COLOR
+          vCol = instanceColor;
+        #else
+          vCol = vec3(1.0);
+        #endif
+        #ifdef USE_INSTANCING
+          vec3 at = instanceMatrix[3].xyz;
+          float sc = length(instanceMatrix[0].xyz);
+          float sy = length(instanceMatrix[1].xyz);
+        #else
+          vec3 at = vec3(0.0); float sc = 1.0; float sy = 1.0;
+        #endif
+        vSeed = fract(dot(at, vec3(12.9898, 78.233, 37.719)));
+        vec4 mv = modelViewMatrix * vec4(at, 1.0);
+        #ifdef UPRIGHT
+          float a = 0.0;
+        #else
+          float a = vSeed * 6.2831;
+        #endif
+        vec2 p = mat2(cos(a), -sin(a), sin(a), cos(a)) * position.xy;
+        mv.xy += vec2(p.x * sc, p.y * sy);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform float opacity;
+      uniform float noise;
+      varying vec2 vUv;
+      varying vec3 vCol;
+      varying float vSeed;
+      float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+      void main() {
+        vec2 c = vUv - 0.5;
+        float r = length(c) * 2.0;
+        float billow = n2(vUv * 5.0 + vSeed * 17.0) * 0.6 + n2(vUv * 11.0 - vSeed * 9.0) * 0.4;
+        #ifdef UPRIGHT
+          // A tongue of flame: wide at the base, licking to a point, hot core.
+          c.x /= mix(1.0, 0.25, vUv.y);
+          r = length(vec2(c.x * 2.0, (vUv.y - 0.3) * 1.4));
+        #endif
+        float edge = 1.0 - smoothstep(0.35 - noise * 0.25, 1.0, r + (billow - 0.5) * noise);
+        if (edge <= 0.002) discard;
+        // Lit from above: puffs are brighter on top, darker underneath.
+        float shade = mix(1.0, 0.78 + 0.32 * vUv.y, noise);
+        gl_FragColor = vec4(vCol * shade, edge * opacity);
+      }`,
+  });
+}
+
+/** Construction scaffolding on a 1x1 footprint, 1 tall: poles, rails and braces. */
+function scaffoldGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const pole = (x: number, z: number) => parts.push(new THREE.BoxGeometry(0.014, 1, 0.014).translate(x, 0.5, z));
+  const railX = (y: number, z: number) => parts.push(new THREE.BoxGeometry(1, 0.01, 0.01).translate(0, y, z));
+  const railZ = (y: number, x: number) => parts.push(new THREE.BoxGeometry(0.01, 0.01, 1).translate(x, y, 0));
+  for (let i = 0; i <= 4; i++) { const t = -0.5 + i * 0.25; pole(t, -0.5); pole(t, 0.5); if (i > 0 && i < 4) { pole(-0.5, t); pole(0.5, t); } }
+  for (const y of [0.33, 0.66, 1]) { railX(y, -0.5); railX(y, 0.5); railZ(y, -0.5); railZ(y, 0.5); }
+  // Walkway planks on each level.
+  for (const y of [0.33, 0.66]) for (const z of [-0.5, 0.5]) parts.push(new THREE.BoxGeometry(1, 0.008, 0.06).translate(0, y - 0.01, z + (z < 0 ? 0.03 : -0.03)));
+  // Diagonal braces on the long faces.
+  for (const z of [-0.5, 0.5]) for (let i = 0; i < 4; i++) parts.push(new THREE.BoxGeometry(0.008, 0.42, 0.008).rotateZ(i % 2 ? 0.6 : -0.6).translate(-0.375 + i * 0.25, 0.2, z));
+  const g = mergeGeometries(parts.map(p => p.toNonIndexed()), false)!;
+  for (const p of parts) p.dispose();
+  return g;
+}
+
+/** A three-pronged flash star (muzzle blast), along +Z. */
+function starGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 3; i++) parts.push(new THREE.ConeGeometry(0.22, 1, 4).rotateX(Math.PI / 2).translate(0, 0, 0.5).rotateZ((i * Math.PI) / 3));
+  parts.push(new THREE.OctahedronGeometry(0.35, 0));
+  const g = mergeGeometries(parts.map(p => p.toNonIndexed()), false)!;
+  for (const p of parts) p.dispose();
+  return g;
+}
+
+/**
+ * Close-up surface detail for every model: mottled paint, fine grain and
+ * grime gathering low on the hull, varying the shine with it. Computed in
+ * world space so every instance looks a little different.
+ */
+function weathering(mat: THREE.MeshStandardMaterial) {
+  mat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWxPos;\nvarying float vWxLow;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvec4 wxP = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\nwxP = instanceMatrix * wxP;\n#endif\nvWxPos = (modelMatrix * wxP).xyz;\nvWxLow = transformed.y;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vWxPos;
+varying float vWxLow;
+float wxHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float wxNoise(vec3 x) {
+  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(wxHash(i), wxHash(i + vec3(1,0,0)), f.x), mix(wxHash(i + vec3(0,1,0)), wxHash(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(wxHash(i + vec3(0,0,1)), wxHash(i + vec3(1,0,1)), f.x), mix(wxHash(i + vec3(0,1,1)), wxHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+float wxBig = wxNoise(vWxPos * 7.0);
+float wxFine = wxNoise(vWxPos * 46.0);
+float wxGrime = smoothstep(0.22, 0.0, vWxLow) * (0.55 + 0.45 * wxBig);
+diffuseColor.rgb *= 0.88 + 0.16 * wxBig + 0.06 * (wxFine - 0.5);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.62, 0.56, 0.48), wxGrime * 0.55);`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor + 0.25 * (wxBig - 0.5) + 0.25 * wxGrime, 0.15, 1.0);');
+  };
+  mat.needsUpdate = true;
+}
 /** Neutral paint base that owner colours are mixed toward. */
 const PAINT_BASE = new THREE.Color().setRGB(0.32, 0.33, 0.29);
 
@@ -84,6 +213,59 @@ function compose(x: number, y: number, z: number, yaw: number, sx: number, sy: n
   tmpQ.setFromAxisAngle(UP, yaw);
   return tmpM.compose(tmpP.set(x, y, z), tmpQ, tmpS.set(sx, sy, sz));
 }
+
+const tmpE = new THREE.Euler();
+/** Like compose, with a roll (bank) and pitch on top of the heading. */
+function composeYPR(out: THREE.Matrix4, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, sx: number, sy: number, sz: number) {
+  tmpQ.setFromEuler(tmpE.set(pitch, yaw, roll, 'YXZ'));
+  return out.compose(tmpP.set(x, y, z), tmpQ, tmpS.set(sx, sy, sz));
+}
+
+const rigM = new THREE.Matrix4();
+const rigL = new THREE.Matrix4();
+const rigT = new THREE.Matrix4();
+const emitV = new THREE.Vector3();
+/** base * T(p) * local * T(-p): a local transform about a pivot in model space. */
+function aboutPivot(out: THREE.Matrix4, base: THREE.Matrix4, p: V3, local: THREE.Matrix4) {
+  rigT.makeTranslation(p[0], p[1], p[2]);
+  out.multiplyMatrices(base, rigT).multiply(local);
+  rigT.makeTranslation(-p[0], -p[1], -p[2]);
+  return out.multiply(rigT);
+}
+
+/** Cheap deterministic hash in [0, 1) for presentation jitter. */
+function hash01(n: number) {
+  let h = Math.imul(n | 0, 2654435761) ^ 0x9e3779b9;
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  h = Math.imul(h ^ (h >>> 13), 3266489909);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** What drives one entity's animated parts this frame. */
+interface Drive {
+  id: number;
+  tick: number;
+  /** Cells travelled forward along the hull (model units), accumulated. */
+  dist: number;
+  moving: boolean;
+  aim: boolean;
+  /** Ticks since the last shot, or -1. */
+  fired: number;
+  harvesting: boolean;
+  /** Roll for aircraft turning, radians. */
+  bank: number;
+  /** Pitch: helicopters nose down when flying. */
+  pitch: number;
+  /** Structures: emitters always run; units: exhaust and dust only while moving. */
+  structure: boolean;
+  /** Model scale (to convert world distance into model distance). */
+  scale: number;
+  /** Absolute tick of the last shot (picks which of many muzzles flashes). */
+  shotTick: number;
+}
+
+/** Per-entity presentation memory (distance travelled, turn rate). */
+interface AnimMemory { dist: number; lx: number; lz: number; yaw: number; bank: number; seen: number }
 
 /** Vertical sky gradient, also used (prefiltered) as the environment light. */
 function skyTexture(): THREE.Texture {
@@ -141,6 +323,8 @@ function waterNormalTexture(): THREE.Texture {
 
 export class FusionRenderer3D {
   readonly iso = false;
+  /** Zoom range the screens allow: from a wide overview down to a close-up of one unit. */
+  readonly maxZoom = BASE_DIST / DIST_MIN;
   selected = new Set<number>();
   hover = 0;
   ghost: Ghost | null = null;
@@ -167,6 +351,12 @@ export class FusionRenderer3D {
   private models = new Map<string, Part>();
   private modelMat!: THREE.MeshStandardMaterial;
   private rotorMat!: THREE.MeshStandardMaterial;
+  /** Self-lit model detail: lamps, screens, windows, engine glow. */
+  private glowMat!: THREE.MeshBasicMaterial;
+  private anim = new Map<number, AnimMemory>();
+  private animFrame = 0;
+  /** Camera follows this unit while it lives (F toggles on the selection). */
+  follow = 0;
   private overlay: CanvasRenderingContext2D;
   private mapView!: MapViewV1;
   private mapRev = -1;
@@ -255,6 +445,9 @@ export class FusionRenderer3D {
       else if (e.key === 'PageUp') { this.orbit.pitch += Math.PI / 24; this.clampCamera(); }
       else if (e.key === 'PageDown') { this.orbit.pitch -= Math.PI / 24; this.clampCamera(); }
       else if (e.key === 'Home') { this.orbit.pitch = (55 * Math.PI) / 180; this.rotate(-this.orbit.yaw); }
+      // Follow the selected unit up close; F again (or Escape) lets go.
+      else if (e.key === 'f' || e.key === 'F') this.follow = this.follow ? 0 : ([...this.selected][0] ?? 0);
+      else if (e.key === 'Escape') this.follow = 0;
     };
     window.addEventListener('keydown', this.keyHandler);
   }
@@ -311,12 +504,17 @@ export class FusionRenderer3D {
     const { w, h } = this.viewSize();
     this.cam.aspect = w / h;
     this.cam.updateProjectionMatrix();
-    const e = eyeOf(this.orbit);
+    // Close in, the view lowers towards the horizon (a cinematic angle) and
+    // looks at the ground under the target, so a unit fills the screen.
+    const ground = Math.max(this.groundAt(this.orbit.tx, this.orbit.tz), WATER_SURFACE);
+    const near = Math.max(0, Math.min(1, (CLOSE_DIST - this.orbit.dist) / (CLOSE_DIST - DIST_MIN)));
+    const view = { ...this.orbit, pitch: Math.max(PITCH_MIN, this.orbit.pitch - near * 0.45) };
+    const e = eyeOf(view, ground * near);
     this.cam.position.set(e.x, e.y, e.z);
-    this.cam.lookAt(this.orbit.tx, 0, this.orbit.tz);
+    this.cam.lookAt(this.orbit.tx, ground * near + near * 0.25, this.orbit.tz);
     this.cam.updateMatrixWorld();
     // Shadow frustum follows the view so near detail stays crisp.
-    const span = Math.max(24, this.orbit.dist * 1.3);
+    const span = Math.max(6, this.orbit.dist * 1.3);
     const sc = this.sun.shadow.camera;
     sc.left = -span; sc.right = span; sc.top = span; sc.bottom = -span; sc.updateProjectionMatrix();
     this.sun.target.position.set(this.orbit.tx, 0, this.orbit.tz);
@@ -560,7 +758,10 @@ export class FusionRenderer3D {
     // Models: vertex colours carry each part's own tone; the instance colour
     // tints team panels with the owner's colour and dims fixed detail with damage.
     this.modelMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35 });
+    weathering(this.modelMat);
     this.rotorMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.4, transparent: true, opacity: 0.85 });
+    this.glowMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+    const additive = (opacity = 1) => new THREE.MeshBasicMaterial({ transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
     this.parts = {
       shadow: new Part(S, new THREE.CircleGeometry(0.32, 12).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }), 128, false),
       crystal: new Part(S, new THREE.OctahedronGeometry(0.16, 0).scale(0.8, 1.4, 0.8).translate(0, 0.12, 0), new THREE.MeshStandardMaterial({ roughness: 0.2, metalness: 0.1, emissive: 0x1c2a08 }), 1024, false),
@@ -572,19 +773,31 @@ export class FusionRenderer3D {
       hut: new Part(S, new THREE.BoxGeometry(0.62, 0.42, 0.62).translate(0, 0.21, 0), std(0.8), 16),
       hutRoof: new Part(S, new THREE.ConeGeometry(0.5, 0.3, 4).rotateY(Math.PI / 4).translate(0, 0.57, 0), std(0.7), 16),
       shot: new Part(S, new THREE.SphereGeometry(0.05, 6, 4), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 128, false),
-      blast: new Part(S, new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending }), 128, false),
-      smoke: new Part(S, new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, transparent: true, opacity: 0.45, depthWrite: false }), 128, false),
-      fire: new Part(S, new THREE.ConeGeometry(0.3, 0.8, 7).translate(0, 0.4, 0), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending }), 64, false),
+      blast: new Part(S, new THREE.PlaneGeometry(1.6, 1.6), spriteMaterial(true, 0.9, 0.35), 128, false),
+      smoke: new Part(S, new THREE.PlaneGeometry(1.5, 1.5), spriteMaterial(false, 0.55, 0.6), 256, false),
+      fire: new Part(S, new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), spriteMaterial(true, 0.95, 0.55, true), 256, false),
+      /** Muzzle flashes, afterburners, beacons, sparks: additive light. */
+      glow: new Part(S, new THREE.PlaneGeometry(1.8, 1.8), spriteMaterial(true, 1, 0), 256, false),
+      /** A star-shaped flash for the first frames of a shot. */
+      flash: new Part(S, starGeometry(), additive(1), 64, false),
+      /** Tracer streaks for shots in flight, stretched along their heading. */
+      tracer: new Part(S, new THREE.CylinderGeometry(0.018, 0.03, 0.42, 6).rotateX(Math.PI / 2), additive(1), 128, false),
+      /** Tumbling wreckage thrown out by explosions. */
+      debris: new Part(S, new THREE.DodecahedronGeometry(0.05, 0).scale(1.4, 0.6, 1), new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.4 }), 128),
+      /** Wake foam on water and scorch marks on the ground. */
+      foam: new Part(S, new THREE.CircleGeometry(0.5, 14).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false }), 128, false),
+      cage: new Part(S, scaffoldGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.5 }), 32),
+      scorch: new Part(S, new THREE.CircleGeometry(0.5, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, depthWrite: false }), 64, false),
     };
     for (const [name, part] of Object.entries(this.parts)) part.name = name;
   }
 
   /** The instanced part for one model mesh, created on first use. */
-  private model(key: string, geo: THREE.BufferGeometry | null | undefined, rotor = false): Part | null {
+  private model(key: string, geo: THREE.BufferGeometry | null | undefined, kind: 'solid' | 'rotor' | 'glow' = 'solid'): Part | null {
     if (!geo) return null;
     let p = this.models.get(key);
     if (!p) {
-      p = new Part(this.scene, geo.clone(), rotor ? this.rotorMat : this.modelMat, 32);
+      p = new Part(this.scene, geo.clone(), kind === 'rotor' ? this.rotorMat : kind === 'glow' ? this.glowMat : this.modelMat, 32, kind === 'solid');
       p.name = key;
       p.begin();
       this.models.set(key, p);
@@ -592,19 +805,181 @@ export class FusionRenderer3D {
     return p;
   }
 
-  /** Place every mesh of a model: hull, turret (own yaw) and rotor (spinning). */
+  private hullM = new THREE.Matrix4();
+  private turM = new THREE.Matrix4();
+  /**
+   * Place every mesh of a model: body, turret (own yaw), rotor, the animated
+   * rig, then its emitters and muzzle flash. `d` drives the animation.
+   */
   private pushModel(key: string, m: ModelParts, x: number, y: number, z: number, yaw: number, tyaw: number,
-    sx: number, sy: number, sz: number, team: THREE.Color, tint: THREE.Color, spin: number) {
-    this.model(`${key}:t`, m.team)?.push(compose(x, y, z, yaw, sx, sy, sz), team);
-    this.model(`${key}:f`, m.fixed)?.push(compose(x, y, z, yaw, sx, sy, sz), tint);
-    this.model(`${key}:tt`, m.turretTeam)?.push(compose(x, y, z, tyaw, sx, sy, sz), team);
-    this.model(`${key}:tf`, m.turretFixed)?.push(compose(x, y, z, tyaw, sx, sy, sz), tint);
+    sx: number, sy: number, sz: number, team: THREE.Color, tint: THREE.Color, spin: number, d: Drive) {
+    const H = composeYPR(this.hullM, x, y, z, yaw, d.pitch, d.bank, sx, sy, sz);
+    const Tt = composeYPR(this.turM, x, y, z, tyaw, d.pitch, d.bank, sx, sy, sz);
+    const lit = tmpC2.setRGB(1, 1, 1).multiplyScalar(0.55 + 0.45 * tint.r);
+    this.model(`${key}:t`, m.team)?.push(H, team);
+    this.model(`${key}:f`, m.fixed)?.push(H, tint);
+    this.model(`${key}:g`, m.glow, 'glow')?.push(H, lit);
+    this.model(`${key}:tt`, m.turretTeam)?.push(Tt, team);
+    this.model(`${key}:tf`, m.turretFixed)?.push(Tt, tint);
+    this.model(`${key}:tg`, m.turretGlow, 'glow')?.push(Tt, lit);
     if (m.rotor && m.rotorAt) {
-      const [ox, oy, oz] = m.rotorAt;
-      const c = Math.cos(yaw), s = Math.sin(yaw);
-      const rx = ox * sx, rz = oz * sz;
-      const u = Math.min(sx, sz);
-      this.model(`${key}:r`, m.rotor, true)?.push(compose(x + rx * c + rz * s, y + oy * sy, z - rx * s + rz * c, spin, u, sy, u), tint);
+      rigL.makeRotationY(spin);
+      rigT.makeTranslation(m.rotorAt[0], m.rotorAt[1], m.rotorAt[2]);
+      this.model(`${key}:r`, m.rotor, 'rotor')?.push(rigM.multiplyMatrices(H, rigT).multiply(rigL), tint);
+    }
+    m.rig.forEach((r, i) => this.pushRig(`${key}:k${i}`, r, r.frame === 'turret' ? Tt : H, team, tint, lit, d));
+    this.pushEmitters(m, H, Tt, sx, d);
+  }
+
+  /** One animated rig part, posed from the drive. */
+  private pushRig(key: string, r: RigPart, base: THREE.Matrix4, team: THREE.Color, tint: THREE.Color, lit: THREE.Color, d: Drive) {
+    const t = d.tick + d.id * 0.37 + (r.phase ?? 0) * 17;
+    const put = (mat: THREE.Matrix4) => {
+      this.model(`${key}:t`, r.team)?.push(mat, team);
+      this.model(`${key}:f`, r.fixed)?.push(mat, tint);
+      this.model(`${key}:g`, r.glow, 'glow')?.push(mat, lit);
+    };
+    const amp = r.amp ?? 0;
+    // Walk cycle: one stride every ~0.2 model units travelled.
+    const stride = d.dist * ((Math.PI * 2) / 0.2);
+    const swing = d.moving ? Math.sin(stride) : 0;
+    switch (r.anim) {
+      case 'wheel': {
+        rigL.makeRotationX(d.dist / (r.radius ?? 0.08));
+        for (const at of r.at ?? []) { rigT.makeTranslation(at[0], at[1], at[2]); put(rigM.multiplyMatrices(base, rigT).multiply(rigL)); }
+        return;
+      }
+      case 'treadTop': case 'treadBottom': {
+        const per = r.period ?? 0.05;
+        const off = ((d.dist % per) + per) % per;
+        rigL.makeTranslation(0, 0, r.anim === 'treadTop' ? off : -off);
+        put(rigM.multiplyMatrices(base, rigL));
+        return;
+      }
+      case 'legL': rigL.makeRotationX(swing * amp); break;
+      case 'legR': rigL.makeRotationX(-swing * amp); break;
+      case 'armL': case 'armR': {
+        // Aiming raises both arms to the shoulder; a shot kicks them back a little.
+        // Aiming lifts the weapon level to the shoulder; a shot kicks it back.
+        const kick = d.fired >= 0 && d.fired < 4 ? (1 - d.fired / 4) : 0;
+        const walk = (r.anim === 'armL' ? -swing : swing) * amp;
+        if (d.aim && !d.moving) {
+          rigL.makeRotationX(-0.08 * kick);
+          rigL.setPosition(0, 0.03, 0.012 - 0.012 * kick);
+        } else rigL.makeRotationX(walk * 0.6);
+        break;
+      }
+      case 'recoil': {
+        const k = d.fired >= 0 && d.fired < 8 ? Math.pow(1 - d.fired / 8, 2) : 0;
+        rigL.makeTranslation(0, 0, -amp * k);
+        break;
+      }
+      case 'drum': rigL.makeRotationX(d.harvesting ? -t * (r.speed ?? 0.3) : 0); break;
+      case 'spinY': rigL.makeRotationY(t * (r.speed ?? 0.2)); break;
+      case 'spinX': rigL.makeRotationX(t * (r.speed ?? 0.2) * (d.structure || d.moving ? 1 : 0.4)); break;
+      case 'spinZ': rigL.makeRotationZ(t * (r.speed ?? 0.2) * (d.moving ? 1 : 0.2)); break;
+      case 'sway': rigL.makeRotationY(amp * Math.sin(t * (r.speed ?? 0.05))); break;
+      case 'slideZ': rigL.makeTranslation(0, 0, amp * Math.sin(t * (r.speed ?? 0.03))); break;
+      case 'bob': rigL.makeTranslation(0, amp * Math.sin(t * (r.speed ?? 0.05)), 0); break;
+    }
+    put(aboutPivot(rigM, base, r.pivot, rigL));
+  }
+
+  /** Exhaust, steam, flame, wakes, dust, beacons and sparks; then the muzzle flash. */
+  private pushEmitters(m: ModelParts, H: THREE.Matrix4, Tt: THREE.Matrix4, scale: number, d: Drive) {
+    const P = this.parts;
+    const t = d.tick;
+    for (let n = 0; n < m.emitters.length; n++) {
+      const e: Emitter = m.emitters[n];
+      const at = emitV.set(e.at[0], e.at[1], e.at[2]).applyMatrix4(e.frame === 'turret' ? Tt : H);
+      const size = (e.size ?? 1) * scale;
+      const seed = d.id * 7 + n * 13;
+      switch (e.kind) {
+        case 'exhaust': {
+          const busy = d.structure || d.moving;
+          for (let k = 0; k < (busy ? 3 : 0); k++) {
+            const ph = (t * 0.035 + k / 3 + hash01(seed)) % 1;
+            const s = size * (0.04 + 0.09 * ph);
+            const g = 0.22 + 0.25 * ph;
+            P.smoke.push(compose(at.x + Math.sin(seed + k) * 0.05 * ph, at.y + ph * 0.35 * size, at.z + Math.cos(seed + k) * 0.05 * ph, 0, s, s, s), tmpC.setRGB(g, g, g));
+          }
+          break;
+        }
+        case 'steam': {
+          for (let k = 0; k < 4; k++) {
+            const ph = (t * 0.012 + k / 4 + hash01(seed)) % 1;
+            const s = size * (0.12 + 0.3 * ph);
+            const g = 0.92 - 0.2 * ph;
+            P.smoke.push(compose(at.x + Math.sin(t * 0.01 + k) * 0.15 * ph, at.y + ph * 0.9 * size, at.z + 0.1 * ph, 0, s, s * 0.8, s), tmpC.setRGB(g, g, g));
+          }
+          break;
+        }
+        case 'flame': {
+          const f = 0.7 + 0.3 * Math.sin(t * 1.3 + seed) * Math.sin(t * 0.7);
+          for (let k = 0; k < 3; k++) {
+            const fk = 0.75 + 0.25 * Math.sin(t * (1.1 + k * 0.4) + seed + k * 2);
+            P.fire.push(compose(at.x + (k - 1) * 0.03 * size, at.y, at.z, 0, size * (0.16 - k * 0.03) * fk, size * (0.34 - k * 0.06) * fk, 1), tmpC.setRGB(1, 0.5 + 0.25 * k * fk, 0.12 + 0.1 * k));
+          }
+          P.glow.push(compose(at.x, at.y + 0.05 * size, at.z, 0, size * 0.12, size * 0.12, size * 0.12), tmpC.setRGB(0.5 * f, 0.25 * f, 0.05));
+          break;
+        }
+        case 'afterburner': {
+          const c = new THREE.Color(e.color ?? 0xffb02e);
+          const f = (d.moving ? 1 : 0.45) * (0.85 + 0.15 * Math.sin(t * 2.1 + seed));
+          P.glow.push(composeYPR(rigM, at.x, at.y, at.z, Math.atan2(H.elements[8], H.elements[10]), 0, 0, size * 0.07 * f, size * 0.07 * f, size * 0.2 * f), tmpC.copy(c).multiplyScalar(f));
+          break;
+        }
+        case 'wake': {
+          if (!d.moving) break;
+          for (let k = 0; k < 4; k++) {
+            const ph = (t * 0.03 + k / 4 + hash01(seed)) % 1;
+            const back = emitV.clone().set(e.at[0], e.at[1], e.at[2] - ph * 1.2).applyMatrix4(H);
+            const s = size * (0.2 + ph * 0.6);
+            P.foam.push(compose(back.x, WATER_SURFACE + 0.012, back.z, 0, s, 1, s * 0.7), tmpC.setRGB(1 - ph, 1 - ph, 1 - ph));
+          }
+          break;
+        }
+        case 'dust': {
+          if (!d.moving || d.structure) break;
+          for (let k = 0; k < 2; k++) {
+            const ph = (t * 0.05 + k / 2 + hash01(seed)) % 1;
+            const s = size * (0.08 + 0.22 * ph);
+            const g = 0.55 - 0.15 * ph;
+            P.smoke.push(compose(at.x + (hash01(seed + k) - 0.5) * 0.2, at.y + ph * 0.12, at.z + (hash01(seed + k + 9) - 0.5) * 0.2, 0, s, s * 0.6, s), tmpC.setRGB(g, g * 0.88, g * 0.7));
+          }
+          break;
+        }
+        case 'beacon': {
+          const on = Math.sin(t * 0.35 + seed) > 0.2;
+          if (!on) break;
+          const c = tmpC.set(e.color ?? 0xff3a24);
+          P.glow.push(compose(at.x, at.y, at.z, 0, scale * 0.05, scale * 0.05, scale * 0.05), c);
+          break;
+        }
+        case 'spark': {
+          // Welding flicker: short bright bursts at random moments.
+          const slot = Math.floor(t / 3);
+          if (hash01(seed * 31 + slot) > 0.35) break;
+          const j = hash01(seed + slot);
+          P.glow.push(compose(at.x + (j - 0.5) * 0.08 * scale, at.y, at.z + (hash01(slot) - 0.5) * 0.08 * scale, 0, scale * 0.03, scale * 0.03, scale * 0.03), tmpC.setRGB(0.9, 0.95, 1));
+          break;
+        }
+        case 'lamp': break;
+      }
+    }
+    // Muzzle flash on the first frames after a shot.
+    if (d.fired >= 0 && d.fired < 3 && m.muzzles.length) {
+      const base = m.muzzleFrame === 'turret' ? Tt : H;
+      const list = m.muzzles.length > 2 ? [m.muzzles[(d.shotTick + d.id) % m.muzzles.length]] : m.muzzles;
+      const k = 1 - d.fired / 3;
+      const yawF = Math.atan2(base.elements[8], base.elements[10]);
+      for (const mz of list) {
+        const at = emitV.set(mz[0], mz[1], mz[2]).applyMatrix4(base);
+        const s = scale * 0.11 * (0.6 + 0.6 * k);
+        P.flash.push(composeYPR(rigM, at.x, at.y, at.z, yawF, 0, d.shotTick * 0.7, s, s, s * 1.8), tmpC.setRGB(1, 0.85, 0.45).multiplyScalar(k + 0.2));
+        P.glow.push(compose(at.x, at.y, at.z, 0, s * 1.3, s * 1.3, s * 1.3), tmpC.setRGB(0.6 * k, 0.35 * k, 0.08 * k));
+        if (d.fired >= 1) P.smoke.push(compose(at.x, at.y + 0.03, at.z, 0, s * 0.7, s * 0.7, s * 0.7), tmpC.setRGB(0.55, 0.55, 0.55));
+      }
     }
   }
 
@@ -620,8 +995,15 @@ export class FusionRenderer3D {
       this.parts.smoke.push(compose(x + drift, top + ph * 1.1 * size, z + drift * 0.6, 0, s, s, s), tmpC.setRGB(g, g, g));
     }
     if (heavy) {
-      const f = 0.75 + 0.25 * Math.sin(tick * 0.9 + id);
-      this.parts.fire.push(compose(x, top - 0.1 * size, z, tick * 0.2, size * 0.5 * f, size * 0.6 * f, size * 0.5 * f), tmpC.setRGB(1, 0.45 + 0.2 * f, 0.1));
+      // Several licking tongues of flame with a hot core, each flickering on its own beat.
+      for (let k = 0; k < 4; k++) {
+        const f = 0.7 + 0.3 * Math.sin(tick * (0.8 + k * 0.37) + id + k * 1.9);
+        const ox = Math.sin(id * 2.3 + k * 1.7) * 0.18 * size, oz = Math.cos(id * 1.1 + k * 2.9) * 0.18 * size;
+        const hot = k === 3;
+        this.parts.fire.push(compose(x + (hot ? 0 : ox), top - 0.12 * size, z + (hot ? 0 : oz), 0,
+          size * (hot ? 0.22 : 0.3) * f, size * (hot ? 0.4 : 0.62) * f, 1),
+          hot ? tmpC.setRGB(1, 0.85, 0.45) : tmpC.setRGB(1, 0.38 + 0.2 * f, 0.08));
+      }
     }
   }
 
@@ -647,6 +1029,17 @@ export class FusionRenderer3D {
 
   // ------------------------------------------------------------------- draw
 
+  /** F: keep the camera on the followed unit while it lives (eased). */
+  private followTarget(frame: RenderFrameV1, alpha: number) {
+    if (!this.follow) return;
+    const e = frame.entities.find(v => v.id === this.follow);
+    if (!e) { this.follow = 0; return; }
+    const x = e.px + (e.x - e.px) * alpha, z = e.py + (e.y - e.py) * alpha;
+    this.orbit.tx += (x - this.orbit.tx) * 0.18;
+    this.orbit.tz += (z - this.orbit.tz) * 0.18;
+    this.clampCamera();
+  }
+
   draw(alpha: number) {
     if (this.disposed) return;
     const { w, h } = this.viewSize();
@@ -660,7 +1053,9 @@ export class FusionRenderer3D {
     if (this.resourcesDirty) { this.placeResources(frame.fog); this.resourcesDirty = false; }
     this.updateFog(frame);
     if (this.waterNormal) { const t = performance.now() / 1000; this.waterNormal.offset.set(t * 0.012, t * 0.007); }
+    this.followTarget(frame, alpha);
     this.syncCamera();
+    this.pruneAnim();
     this.placeEntities(frame, alpha);
     this.placeBridges(frame);
     this.placeTerritory();
@@ -709,7 +1104,10 @@ export class FusionRenderer3D {
       const spin = arch === 'heli' || arch === 'transport' ? tick * 0.9 : 0;
       // Units read clearly at battle zoom: infantry a little larger than life.
       const sc = e.unitKind === 'infantry' ? 1.45 : 1.1;
-      this.pushModel(`u:${arch}`, m, x, y, z, yaw, e.hasWeapon ? tyaw : yaw, sc, sc, sc, team, tint, spin);
+      const d = this.driveFor(e, x, z, yaw, sc, tick, frame.tick);
+      if (arch === 'jet') d.bank = this.anim.get(e.id)!.bank;
+      if (arch === 'heli' || arch === 'transport') d.pitch = moving ? 0.12 : 0;
+      this.pushModel(`u:${arch}`, m, x, y, z, yaw, e.hasWeapon && e.unitKind !== 'infantry' ? tyaw : yaw, sc, sc, sc, team, tint, spin, d);
       const top = y + m.top * sc;
       this.tops.set(e.id, top);
       this.damageFx(e.id, x, top, z, e.hpFrac, e.unitKind === 'infantry' ? 0.4 : 0.8, tick);
@@ -721,7 +1119,10 @@ export class FusionRenderer3D {
     }
     for (const s of frame.projectiles) {
       const gy = Math.max(this.groundAt(s.x, s.y), WATER_SURFACE);
-      P.shot.push(compose(s.x, gy + 0.4, s.y, 0, 1, 1, 1), tmpC.setRGB(1, 0.9, 0.55));
+      // A glowing streak along the shot's heading, with a hot core.
+      const head = Math.atan2(s.tx - s.x, s.ty - s.y);
+      P.tracer.push(compose(s.x, gy + 0.4, s.y, head, 1, 1, 1), tmpC.setRGB(1, 0.78, 0.4));
+      P.shot.push(compose(s.x, gy + 0.4, s.y, 0, 0.8, 0.8, 0.8), tmpC.setRGB(1, 0.95, 0.75));
     }
     for (const fx of frame.effects) {
       if (!/explo|blast|boom|death|hit|nuke|ion|strike/i.test(fx.kind)) continue;
@@ -733,9 +1134,53 @@ export class FusionRenderer3D {
       const glow = Math.pow(1 - k, 1.6);
       P.blast.push(compose(fx.x, gy + 0.15 + k * 0.45 * size, fx.y, k * 3, s, s * 0.85, s), tmpC.setRGB(glow, (0.75 - 0.5 * k) * glow, 0.3 * (1 - k) * glow));
       if (k > 0.3 && size >= 0.7) P.smoke.push(compose(fx.x, gy + 0.3 + k * 0.6, fx.y, 0, s * 0.8, s * 0.8, s * 0.8), tmpC.setRGB(0.2, 0.2, 0.2));
+      if (size >= 0.7) {
+        // Wreckage thrown out on ballistic arcs, and a scorch left on the ground.
+        const seed = Math.round(fx.x * 131 + fx.y * 977);
+        const n = size >= 1.4 ? 9 : 6;
+        for (let i = 0; i < n; i++) {
+          const a = hash01(seed + i) * Math.PI * 2, v = 0.5 + hash01(seed + i * 3) * 0.9;
+          const up = 1.4 + hash01(seed + i * 7) * 1.6;
+          const ht = Math.max(0, (up * k - 2.6 * k * k) * size);
+          const r = v * k * size * 1.2;
+          P.debris.push(composeYPR(rigM, fx.x + Math.cos(a) * r, gy + 0.05 + ht, fx.y + Math.sin(a) * r, k * 9 + i, k * 7, k * 5, size, size, size), tmpC.setRGB(0.18, 0.17, 0.15));
+        }
+        const sc = size * 0.9 * Math.min(1, k * 3);
+        P.scorch.push(compose(fx.x, gy + 0.015, fx.y, seed, sc, 1, sc), tmpC.setRGB(1, 1, 1));
+      }
     }
     for (const p of Object.values(this.parts)) if (own(p)) p.end();
     for (const p of this.models.values()) p.end();
+  }
+
+  /**
+   * Animation drive for a unit: distance travelled along its hull (for wheels,
+   * tracks and the walk cycle), turn rate (aircraft bank), aim and fire timing.
+   * Presentation memory only; the frame stays the single source of truth.
+   */
+  private driveFor(e: EntityViewV1, x: number, z: number, yaw: number, scale: number, tick: number, frameTick: number): Drive {
+    let a = this.anim.get(e.id);
+    if (!a) { a = { dist: 0, lx: x, lz: z, yaw, bank: 0, seen: 0 }; this.anim.set(e.id, a); }
+    const dx = x - a.lx, dz = z - a.lz;
+    // Forward is +Z rotated by yaw: (sin yaw, cos yaw) in world X/Z.
+    const along = dx * Math.sin(yaw) + dz * Math.cos(yaw);
+    if (Math.abs(along) < 1) a.dist += along / scale;
+    let dyaw = yaw - a.yaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    a.bank += (Math.max(-0.7, Math.min(0.7, -dyaw * 9)) - a.bank) * 0.12;
+    a.lx = x; a.lz = z; a.yaw = yaw; a.seen = this.animFrame;
+    const moving = e.x !== e.px || e.y !== e.py;
+    return {
+      id: e.id, tick, dist: a.dist, moving, aim: e.attacking, fired: e.fired,
+      harvesting: e.tags.includes('harvesting'), bank: 0, pitch: 0, structure: false, scale, shotTick: frameTick - e.fired,
+    };
+  }
+
+  /** Forget animation memory of entities no longer drawn. */
+  private pruneAnim() {
+    if (++this.animFrame % 240) return;
+    for (const [id, a] of this.anim) if (this.animFrame - a.seen > 240) this.anim.delete(id);
   }
 
   private archCache = new Map<string, ReturnType<typeof unitArchetype>>();
@@ -826,8 +1271,23 @@ export class FusionRenderer3D {
     const built = Math.min(1, Math.max(0.15, (this.lastFrame!.tick - e.born) / 30));
     const dim = 0.6 + 0.4 * e.hpFrac;
     const tint = tmpC.clone().setRGB(dim, dim, dim);
-    this.pushModel(`s:${arch}`, m, cx, ground, cz, 0, e.hasWeapon ? facingYaw(e.turret) : 0, e.w, s * built, e.h, team, tint, tick * 0.04);
-    const top = ground + m.top * s * built;
+    const d: Drive = {
+      id: e.id, tick, dist: 0, moving: false, aim: e.attacking, fired: e.fired, harvesting: false, bank: 0, pitch: 0,
+      structure: built >= 1, scale: s, shotTick: this.lastFrame!.tick - e.fired,
+    };
+    // A new building rises out of its foundations inside the scaffolding.
+    const sink = (1 - built) * m.top * s;
+    this.pushModel(`s:${arch}`, m, cx, ground - sink, cz, 0, e.hasWeapon ? facingYaw(e.turret) : 0, e.w, s, e.h, team, tint, tick * 0.04, d);
+    // Going up: a scaffold cage around the rising building, with welding sparks.
+    if (built < 1) {
+      P.cage.push(compose(cx, ground, cz, 0, e.w, Math.max(0.3, m.top) * s, e.h), tmpC.setRGB(0.85, 0.68, 0.22));
+      const slot = Math.floor(tick / 2);
+      for (let i = 0; i < 2; i++) {
+        if (hash01(e.id * 17 + slot * 5 + i) > 0.6) continue;
+        P.glow.push(compose(cx + (hash01(slot + i) - 0.5) * e.w * 0.8, ground + (0.1 + hash01(slot * 3 + i) * 0.5) * s * built, cz + (hash01(slot * 7 + i) - 0.5) * e.h * 0.8, 0, 0.04, 0.04, 0.04), tmpC.setRGB(0.9, 0.95, 1));
+      }
+    }
+    const top = ground - sink + m.top * s;
     this.tops.set(e.id, top);
     this.damageFx(e.id, cx, top, cz, e.hpFrac, Math.max(1, s * 0.8), tick);
     if (this.selected.has(e.id) || this.hover === e.id) {
@@ -1013,7 +1473,7 @@ export class FusionRenderer3D {
     for (const p of Object.values(this.parts)) p.dispose();
     for (const p of this.models.values()) p.dispose();
     for (const p of Object.values(this.scenery)) p.dispose();
-    this.modelMat.dispose(); this.rotorMat.dispose();
+    this.modelMat.dispose(); this.rotorMat.dispose(); this.glowMat.dispose();
     this.terrainGeo?.dispose(); this.fogTex?.dispose();
     (this.terrain?.material as THREE.Material | undefined)?.dispose();
     this.detailTex?.dispose(); this.waterNormal?.dispose(); this.skyTex?.dispose(); this.envTex?.dispose();

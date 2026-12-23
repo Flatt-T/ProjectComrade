@@ -6,7 +6,7 @@ import {
 } from '../../../packages/fusion/src/index';
 import { BRIDGE_V1, bridgeQuote } from '../../../packages/fusion/src/bridges';
 import { FusionRenderer, drawIcon } from '../../../packages/fusion/src/render';
-import { type ViewControl, createBattleView, preferredView, savePreferredView, webglAvailable } from './view3d';
+import { type ViewControl, createBattleView, maxZoomOf, preferredView, savePreferredView, webglAvailable } from './view3d';
 import type { RoomConnection } from './net';
 import TechTree from './TechTree';
 import { enterBattleHelp, helpAvailable, helpOpen, toggleHelp, typingIn } from './help';
@@ -466,7 +466,7 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
     const r = rig.current; if (!r) return;
     const cam = r.renderer.camera;
     const before = { x: x / cam.zoom + cam.x, y: y / cam.zoom + cam.y };
-    cam.zoom = Math.max(0.2, Math.min(3.5, cam.zoom * factor));
+    cam.zoom = Math.max(0.2, Math.min(maxZoomOf(r.renderer), cam.zoom * factor));
     cam.x = before.x - x / cam.zoom; cam.y = before.y - y / cam.zoom;
     r.renderer.clampCamera();
   }

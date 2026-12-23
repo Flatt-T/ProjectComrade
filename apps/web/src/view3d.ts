@@ -84,7 +84,7 @@ export function createBattleView(
     to.ghost = from.ghost;
     to.markers = [...from.markers];
     to.dragBox = null;
-    to.camera.zoom = from.camera.zoom;
+    to.camera.zoom = Math.min(from.camera.zoom, maxZoomOf(to));
     to.clampCamera();
     to.centerOn(c.x, c.y);
   };
@@ -135,4 +135,10 @@ export function createBattleView(
     },
   });
   return { view, control, ready: initial === '3d' ? control.setMode('3d') : Promise.resolve(mode) };
+}
+
+/** Closest zoom a renderer allows: the 3D view goes down to a single unit; the 2D view stops at 3.5x. */
+export function maxZoomOf(r: object): number {
+  const z = (r as { maxZoom?: number }).maxZoom;
+  return typeof z === 'number' && z > 0 ? z : 3.5;
 }

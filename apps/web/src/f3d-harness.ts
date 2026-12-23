@@ -7,6 +7,7 @@ import { ECONOMY_V1, FUSIONS, Game, LocalSession, PACKS, WORLDGEN_DEFAULT, seamB
 import { FusionRenderer3D } from '../../../packages/fusion-renderer-3d/src/renderer';
 import { structureArchetype, unitArchetype } from '../../../packages/fusion-renderer-3d/src/models';
 import { FusionRenderer } from '../../../packages/fusion/src/render';
+import { maxZoomOf } from './view3d';
 
 const q = new URLSearchParams(location.search);
 const pack = FUSIONS.find(f => f.id === q.get('pack')) ?? FUSIONS[0];
@@ -148,7 +149,7 @@ canvas.addEventListener('pointermove', e => {
   renderer.clampCamera();
   drag = { x: e.clientX, y: e.clientY };
 });
-canvas.addEventListener('wheel', e => { e.preventDefault(); renderer.camera.zoom = Math.max(0.2, Math.min(3.5, renderer.camera.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12))); renderer.clampCamera(); }, { passive: false });
+canvas.addEventListener('wheel', e => { e.preventDefault(); renderer.camera.zoom = Math.max(0.2, Math.min(maxZoomOf(renderer), renderer.camera.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12))); renderer.clampCamera(); }, { passive: false });
 canvas.addEventListener('click', e => { const hit = renderer.pick(e.offsetX, e.offsetY); renderer.selected = new Set(hit ? [hit.id] : []); });
 
 const frames: number[] = [];
