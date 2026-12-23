@@ -31,8 +31,8 @@ const PALETTES: Record<ArtStyle, Palette> = {
   // with darker roof panels and sand-coloured tanks; Nod's near-black slabs and red glow.
   gdi: { body: [160, 160, 160], trim: [96, 96, 96], dark: [48, 48, 48], pad: [128, 128, 128], glass: [150, 198, 226], metal: [176, 176, 176], hull: [160, 144, 112] },
   nod: { body: [80, 80, 80], trim: [48, 48, 56], dark: [24, 24, 32], pad: [64, 64, 64], glass: [226, 96, 72], metal: [96, 96, 96], hull: [96, 96, 96] },
-  // Star Wars Conquer: weathered Rebel olive, clean Republic white-and-red,
-  // Imperial pale Death Star slabs, CIS Baktoid tan with droid-control glow.
+  // Starfront Conquer: weathered Free Colonies olive, clean Concord white-and-red,
+  // pale Dominion slabs, Machine Syndicate tan with control-signal glow.
   rebel: { body: [168, 158, 132], trim: [120, 108, 86], dark: [56, 48, 40], pad: [140, 120, 88], glass: [140, 198, 160], metal: [150, 146, 130], hull: [186, 176, 150] },
   republic: { body: [220, 222, 226], trim: [168, 44, 44], dark: [48, 52, 60], pad: [180, 184, 190], glass: [140, 198, 236], metal: [196, 200, 208], hull: [230, 232, 236] },
   empire: { body: [186, 188, 192], trim: [40, 40, 44], dark: [28, 28, 32], pad: [140, 140, 144], glass: [214, 80, 70], metal: [160, 162, 168], hull: [200, 202, 206] },

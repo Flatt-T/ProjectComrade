@@ -96,7 +96,7 @@ const conquerSeats = (mapId: string, seed = 11, ai = false) => {
   });
 };
 
-describe('fusion: Star Wars Conquer', () => {
+describe('fusion: Starfront Conquer', () => {
   it('lets every start deploy its MCV on every planet', () => {
     for (const map of conquerPack.maps) {
       const g = conquerSeats(map.id);
@@ -112,7 +112,7 @@ describe('fusion: Star Wars Conquer', () => {
     }
   });
 
-  it('gives Scarif and Kamino water where a shipyard can sit', () => {
+  it('gives Reefgate and Stormsea water where a shipyard can sit', () => {
     for (const mapId of ['scarif-lagoon', 'kamino-platforms']) {
       const g = conquerSeats(mapId);
       const water = g.map.terrain.filter(t => conquerPack.terrains[t].water).length;
@@ -246,7 +246,7 @@ describe('fusion: Star Wars Conquer', () => {
     expect(second.hp).toBeLessThanOrEqual(0);
   });
 
-  it('loads bombers with a rack, and Jedi fight saber-to-saber with the Force at range', () => {
+  it('loads bombers with a rack, and blade adepts fight blade-to-blade with a push at range', () => {
     expect(conquerPack.units.ywing.ammo).toBeGreaterThanOrEqual(4);
     expect(conquerPack.units.falcon.sortie).toBe(true);
     expect(conquerPack.units['jedi-knight'].altWeapon).toBe('forcepush');

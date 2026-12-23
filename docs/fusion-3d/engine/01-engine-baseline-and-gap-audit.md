@@ -42,7 +42,7 @@ Definitions were enumerated from a read-only copy of the pinned TypeScript modul
 | Red Alert Style | 34 | 33 | 2 | 5 |
 | Red Alert 2 Style | 44 | 43 | 9 countries | 6 |
 | Leviathan Isles | 44 | 43 | 9 countries | 1 |
-| Star Wars Conquer | 127 | 43 | 4 | 5 |
+| Starfront Conquer | 127 | 43 | 4 | 5 |
 | Irregular Warfare | 64 | 27 | 4 | 4 |
 | Holdouts | 63 | 27 | 4 | 4 |
 

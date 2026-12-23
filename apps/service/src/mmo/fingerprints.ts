@@ -130,6 +130,15 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to 3fd8… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // Starfront Conquer: the conquer pack's player-facing names, descriptions
+    // and catalogue text replaced with original ones. Ids are unchanged and the
+    // state checksum never reads names. Engine-compat against fa7d…: IDENTICAL
+    // on all three.
+    artifact: 'b8d6444b12aab557027eb460cd53ab226c7186b3037aa14637b853d8bc48fbf4',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to fa7d… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

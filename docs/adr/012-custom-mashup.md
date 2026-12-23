@@ -12,7 +12,7 @@ terrain, resources, weapons, units, structures, factions and maps.
 
 A Gold commander should not have to pick one of them. They should pick a battlefield and then,
 slot by slot, whose buildings (with their upgrade progression), soldiers, vehicles, aircraft
-and ships they field — Dune ground, Nod boots, Star Wars walkers, Russian air — and every
+and ships they field — Dune ground, Nod boots, Starfront walkers, Russian air — and every
 commander in the room should choose for themselves, independently. More packs are coming, and
 each one has to turn up in those lists on the day it ships, without anybody editing the mashup.
 

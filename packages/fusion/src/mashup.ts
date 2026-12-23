@@ -3,7 +3,7 @@
 // A Gold commander does not choose a game style. They choose a battlefield, and then, slot by
 // slot, whose buildings (with their upgrade progression), soldiers, vehicles, aircraft and
 // ships they want to field. Every commander in the room chooses for themselves, so one match
-// can be Dune buildings with Nod soldiers and Star Wars walkers on one side and Red Alert 2
+// can be Dune buildings with Nod soldiers and Starfront walkers on one side and Red Alert 2
 // on the other.
 //
 // Nothing in here is authored per pack. The catalogue of choices is derived from the

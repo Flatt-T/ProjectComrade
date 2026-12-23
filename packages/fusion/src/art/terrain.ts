@@ -27,7 +27,7 @@ const TEMPERATE: Record<string, Material> = {
   water: { base: [40, 64, 94], alt: [32, 52, 78], height: -0.35, kind: 'water', edge: 0.35 },
   snow: { base: [220, 228, 234], alt: [198, 210, 220], height: 0, kind: 'snow', edge: 0.3 },
 };
-/** Star Wars Conquer: Tatooine sand, Hoth snow, Endor woods and Scarif water in one pack. */
+/** Starfront Conquer: desert sand, frost snow, giant woods and reef water in one pack. */
 const CONQUER: Record<string, Material> = {
   ...TEMPERATE,
   sand: { base: [228, 196, 142], alt: [210, 174, 118], height: 0, kind: 'sand', edge: 0.32 },

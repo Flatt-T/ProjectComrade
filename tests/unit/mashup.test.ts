@@ -17,7 +17,7 @@ const choice = (slot: (typeof MASHUP_SLOTS)[number], packId: string, factionId?:
   return found!.key;
 };
 
-/** The mashup from the feature's own example: Dune ground, Nod boots, Star Wars armour, Russian air. */
+/** The mashup from the feature's own example: Dune ground, Nod boots, Starfront armour, Russian air. */
 const example: MashupLoadout = {
   structures: choice('structures', 'ra2', 'russia'),
   infantry: choice('infantry', 'td', 'nod'),

@@ -139,7 +139,7 @@ export interface UnitDef {
    * instead of hovering, then restock and return to the fight.
    */
   sortie?: boolean;
-  /** Fired when the primary weapon is out of range (Jedi Force, Sith lightning). */
+  /** Fired when the primary weapon is out of range (a blade adept's push, a dread adept's lightning). */
   altWeapon?: string;
   /** Flying height in cells, for drawing. */
   altitude?: number;
