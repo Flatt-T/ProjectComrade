@@ -102,6 +102,8 @@ export interface GameSnapshotV1 {
     /** PW34: pending capture audit receipts — serialized so a checkpoint taken
      *  between the capture tick and the durable drain cannot lose them. */
     captureEvents?: { building: number; buildingDurableId: string; engineer: number; engineerDurableId: string; from: number; to: number; requestId: string; tick: number }[];
+    /** ADR 015: pending wallet-bridge receipts (absent pre-bridge). */
+    walletEvents?: { kind: 'debit' | 'credit'; ref: string; slot: number; amount: number; ok: boolean; tick: number }[];
     map: { occupied: string; res: string; resKind: string; concrete: string };
     /** THU-2944: claimed territory per cell (absent before the economy). */
     territory?: string;
@@ -164,6 +166,8 @@ export function captureGame(game: Game, meta: SnapshotMeta): string {
         refuges: game.refuges.map(r => ({ ...r })), supportLoss: game.supportLoss.map(s => ({ ...s })),
         refugeSeq: (game as unknown as { refugeSeq: number }).refugeSeq,
       } : {}),
+      // ADR 015: only when receipts are pending, so pre-bridge snapshots are unchanged.
+      ...(game.walletEvents.length ? { walletEvents: game.walletEvents.map(e => ({ ...e })) } : {}),
       map: { occupied: i32ToB64(game.map.occupied), res: u16ToB64(game.map.res), resKind: bytesToB64(game.map.resKind), concrete: bytesToB64(game.map.concrete) },
     },
   };
@@ -268,6 +272,9 @@ export function restoreGame(json: string, packs: RulePack[]): Game {
   (g as unknown as { departEvents: unknown[] }).departEvents = [];
   (g as unknown as { captureEvents: { building: number; buildingDurableId: string; engineer: number; engineerDurableId: string; from: number; to: number; requestId: string; tick: number }[] }).captureEvents =
     Array.isArray(snap.state.captureEvents) ? snap.state.captureEvents.map(e => ({ ...e })) : [];
+  // ADR 015: undrained bridge receipts survive the checkpoint — losing one
+  // would leave a debited export unpaid. The drain is idempotent.
+  g.walletEvents = Array.isArray(snap.state.walletEvents) ? snap.state.walletEvents.map(e => ({ ...e })) : [];
   g.effects = [];
   g.tick = snap.state.tick;
   g.market = snap.state.market;

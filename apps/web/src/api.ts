@@ -190,7 +190,23 @@ export const api = {
     get<MmoLadderResponse>(`/api/mmo/ladder?board=${board}&period=${period}`),
   // PW28: the universal world's selectable sets per loadout slot.
   mmoLoadoutCatalogue: () => get<MmoLoadoutCatalogue>('/api/mmo/loadout-catalogue'),
+  // ADR 015: bring-your-own Stellar wallet (503 while the bridge is off).
+  mmoWallet: () => get<MmoWalletResponse>('/api/mmo/wallet'),
+  mmoWalletChallenge: (address: string) =>
+    post<{ ok: true; challengeId: string; message: string; expiresAt: string }>('/api/mmo/wallet/challenge', { address }),
+  mmoWalletVerify: (challengeId: string, signature: string) =>
+    post<{ linked: true; address: string; linkedAt: string }>('/api/mmo/wallet/verify', { challengeId, signature }),
+  mmoWalletUnlink: () => remove<{ linked: false }>('/api/mmo/wallet'),
 };
+
+export interface MmoWalletResponse {
+  link: { address: string; linkedAt: string } | null;
+  exports: { exportId: string; credits: number; tokens: number; state: 'PENDING_DEBIT' | 'REJECTED' | 'DEBITED' | 'SUBMITTING' | 'COMPLETED' | 'PAYOUT_FAILED'; reason: string | null; txHash: string | null; createdAt: string }[];
+  claimable: { importId: string; source: 'chain' | 'refund'; credits: number; tokens: number; createdAt: string }[];
+  network: 'testnet' | 'public';
+  asset: { code: string; issuer: string };
+  limits: { creditsPerToken: number; minExportCredits: number; maxExportCredits: number; playerDailyExportCredits: number; globalDailyExportCredits: number; linkCooldownMs: number };
+}
 
 export interface MmoLoadoutChoice {
   key: string; packId: string; packName: string; factionIds: string[];

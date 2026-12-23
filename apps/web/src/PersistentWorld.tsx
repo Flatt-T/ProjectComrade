@@ -23,6 +23,7 @@ import type {
   MmoProtectionResponse, MmoTradeOffersResponse, MmoTransfersResponse,
 } from './api';
 import { typingIn } from './help';
+import { WalletPanel } from './WalletPanel';
 
 type Mode = 'normal' | 'place' | 'repair' | 'attackMove' | 'super' | 'sell';
 const ALL_TABS: { id: QueueKind; label: string }[] = [
@@ -241,6 +242,10 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
   const [alliance, setAlliance] = useState<MmoAllianceResponse | null>(null);
   const [showPlayers, setShowPlayers] = useState(false);
   const [showAlliance, setShowAlliance] = useState(false);
+  // ADR 015: the wallet button appears only where the bridge is switched on.
+  const [walletOn, setWalletOn] = useState(false);
+  const [showWallet, setShowWallet] = useState(false);
+  useEffect(() => { void api.mmoWallet().then(() => setWalletOn(true)).catch(() => setWalletOn(false)); }, []);
   const [showLand, setShowLand] = useState(false);
   const [tradeAmount, setTradeAmount] = useState(500);
   const [showTransfer, setShowTransfer] = useState(false);
@@ -1207,6 +1212,9 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         {ui?.economy && <button className="notify-bell" onClick={() => setShowLand(v => !v)} title="Sect doctrine and territory">
           {'\u{1F3F0}'}{ui.economy.claimCells ? ' •' : ''}
         </button>}
+        {walletOn && <button className={`notify-bell${showWallet ? ' on' : ''}`} onClick={() => setShowWallet(v => !v)} title="Wallet: move credits to and from your own Stellar wallet">
+          {'\u{1F45B}'}
+        </button>}
         <button className="notify-bell" onClick={() => setShowAlliance(v => !v)} title="Alliance">
           {'\u2691'}{alliance?.invites.length ? ' •' : ''}
         </button>
@@ -1399,6 +1407,8 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         {ladder && ladder.rows.length === 0 &&
           <div className="notes-empty">No scored play yet.</div>}
       </div>}
+      {showWallet && <WalletPanel credits={ui?.credits ?? 0}
+        command={action => connRef.current?.command(action)} onClose={() => setShowWallet(false)} />}
       {showAlliance && <div className="notes-panel">
         <div className="notes-head"><b>Alliance</b>
           <span className="notes-prefs">{alliance?.alliance ? alliance.alliance.name : ''}</span>

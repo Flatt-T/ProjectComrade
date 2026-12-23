@@ -345,3 +345,16 @@
 .consent-request-row button{padding:2px 8px;font-size:10px}
 /* THU-2943 world map */
 .world-map-panel .world-map{display:block;width:100%;max-width:336px;margin:6px auto;border:1px solid #3a4a2e;cursor:pointer;image-rendering:pixelated}
+
+/* ADR 015 wallet panel */
+.wallet-panel .note{flex-wrap:wrap;gap:4px}
+.wallet-panel .wallet-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;width:100%}
+.wallet-panel .wallet-row input{flex:1;min-width:140px;font-family:ui-monospace,monospace;font-size:11px}
+.wallet-panel .wallet-row input[type=number]{flex:0 0 110px}
+.wallet-panel .wallet-message{white-space:pre-wrap;word-break:break-all;background:#0d120b;border:1px solid #2c3824;border-radius:4px;padding:6px;margin:4px 0;width:100%;font-size:11px}
+.wallet-panel .wallet-fine{color:#9fb08c;font-size:11px;width:100%}
+.wallet-panel .wallet-explain{color:#c4d1b4}
+.wallet-panel .wallet-error{color:#ffb4a8}
+.wallet-panel .wallet-notice{color:#b8f0a0}
+.wallet-panel .wallet-badge{background:#6a5a1a;color:#ffe9a0;border-radius:3px;padding:0 5px;margin-right:6px;font-size:10px;text-transform:uppercase}
+.wallet-panel .notes-subhead{margin:8px 0 2px;color:#9fb08c;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
