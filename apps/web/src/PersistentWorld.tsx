@@ -24,7 +24,7 @@ import type {
 } from './api';
 import { enterBattleHelp, toggleHelp, typingIn } from './help';
 import { WalletPanel } from './WalletPanel';
-import { PLACE_TEXT, itemName, nextStep } from './pw-hud';
+import { PLACE_TEXT, itemName, nextStep, rejectText } from './pw-hud';
 import './pw-hud.css';
 
 type Mode = 'normal' | 'place' | 'repair' | 'attackMove' | 'super' | 'sell';
@@ -313,13 +313,31 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
           game = restoreGame(state.snapshot, registryPacks());
         } catch { flash('Could not restore region state'); return; }
         // A fresh snapshot replaces the whole rig: it is the authoritative baseline.
-        // The old view (and any GPU resources) goes with the old baseline.
+        // The old view (and any GPU resources) goes with the old baseline, but a
+        // reconnect or resync keeps what the player was looking at (PW38): the
+        // camera centre, zoom and any selection that still exists.
+        const prev = renderer && canvas.current ? {
+          centre: renderer.screenToCell(canvas.current.width / 2, canvas.current.height / 2),
+          zoom: renderer.camera.zoom,
+          selected: [...renderer.selected],
+        } : null;
         viewCtl.current?.dispose();
         {
           const made = createBattleView(canvas.current!, game, slot, gl ? (viewCtl.current?.mode ?? preferredView()) : '2d');
           renderer = made.view;
           viewCtl.current = made.control;
-          void made.ready.then(m => { if (viewCtl.current === made.control) setView3d(m === '3d'); });
+          const fresh = game;
+          void made.ready.then(m => {
+            if (viewCtl.current !== made.control) return;
+            setView3d(m === '3d');
+            // The 3D view allows a closer zoom than the 2D proxy it starts as.
+            if (prev && renderer && !entryAt.current) {
+              renderer.camera.zoom = Math.min(prev.zoom, maxZoomOf(renderer));
+              renderer.clampCamera();
+              renderer.centerOn(prev.centre.x, prev.centre.y);
+            }
+          });
+          if (prev) renderer.selected = new Set(prev.selected.filter(id => (fresh.entities.get(id)?.hp ?? 0) > 0));
         }
         session = new PersistentSession(game, slot, conn, regionId);
         rig.current = { game, session, renderer };
@@ -334,9 +352,14 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         const start = entryAt.current
           ?? (anchor ? { x: Math.floor(anchor.x / 256), y: Math.floor(anchor.y / 256) } : undefined)
           ?? game.mapPreset.starts[slot] ?? { x: game.map.w >> 1, y: game.map.h >> 1 };
-        entryAt.current = undefined; // a later resync keeps the default centring
+        const resumed = !entryAt.current && prev;
+        entryAt.current = undefined; // a later resync keeps the player's view
         if (game.worldgenSpec?.world) renderer.overscan = OVERSCAN;
-        renderer.centerOn(start.x, start.y);
+        if (resumed) {
+          renderer.camera.zoom = Math.min(prev.zoom, maxZoomOf(renderer));
+          renderer.clampCamera();
+          renderer.centerOn(prev.centre.x, prev.centre.y);
+        } else renderer.centerOn(start.x, start.y);
         // PW31: anchor the render-delay tracker to the snapshot's authoritative
         // tick/epoch and route divergence through one debounced resnapshot.
         session.noteServerTick(Number(header.tick), performance.now(), header.epoch);
@@ -386,10 +409,17 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         // 'received' and 'committed_pending_application' are interim acks; the
         // applied result (or an outright rejection) follows and decides.
         if (status === 'received' || status === 'committed_pending_application') return;
-        if (status !== 'applied' || r?.accepted === false) flash(`Order rejected${r?.reason ? `: ${r.reason}` : ''}`);
+        if (status !== 'applied' || r?.accepted === false) flash(rejectText(r?.reason));
       },
       onError: (code, message) => flash(`${code}: ${message}`),
       onStatus: connected => {
+        // PW38: nothing can be placed while the link is down, so drop the
+        // placement outline instead of letting it promise a placement.
+        if (!connected && mode.current === 'place') {
+          setMode('normal');
+          if (renderer) renderer.ghost = null;
+          flash('Connection lost — placement cancelled. Your finished building stays READY.');
+        }
         setUi(u => u ? { ...u, connected } : { tick: 0, credits: 0, storage: 0, powerGen: 0, powerUse: 0, options: {}, costs: {}, queues: {}, names: {}, radar: false, next: null, selection: null, status: connected ? '' : 'Reconnecting…', connected, slot, supers: [], recovering: false });
       },
     });
@@ -635,7 +665,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
               tick: g.tick, credits: me.credits, storage: me.storage, powerGen: me.powerGen, powerUse: me.powerUse,
               options, costs, queues, names, radar, next,
               selection: first ? { name: (fd?.name ?? first.type) + (first.kind === 'unit' ? RANKS[first.rank] ?? '' : ''), hp: first.hp, max: first.maxHp, count: sel.length, own: first.owner === r.session.slot, structure: first.kind === 'structure', id: first.id, packed: !!first.packedType, packable } : null,
-              status: conn.connected ? '' : 'Reconnecting…', connected: conn.connected, slot: r.session.slot, supers,
+              status: '', connected: conn.connected, slot: r.session.slot, supers,
               recovering: me.recovering === true,
               economy: g.mmo?.economy ? {
                 doctrine: g.mmo.economy.doctrines ? g.sectDoctrine(me.slot) : null,

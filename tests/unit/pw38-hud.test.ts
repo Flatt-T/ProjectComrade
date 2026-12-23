@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { PACKS, Game, type PlaceBlock } from '../../packages/fusion/src/index';
 import { PERSISTENT_RULES_V1 } from '../../packages/contracts/src/mmo';
-import { PLACE_TEXT, itemName, nextStep, type HudFacts } from '../../apps/web/src/pw-hud';
+import { PLACE_TEXT, itemName, nextStep, rejectText, type HudFacts } from '../../apps/web/src/pw-hud';
 
 const PACK = PACKS['td'];
 const MAP = 'td-tiberium-gardens'; // 80x80, clear terrain
@@ -94,6 +94,10 @@ describe('nextStep', () => {
   it('is silent while the base is running', () => expect(nextStep(base)).toBeNull());
   it('puts the connection first', () => expect(nextStep({ ...base, connected: false, structures: 0 })).toMatch(/Reconnecting/));
   it('steps aside while placing', () => expect(nextStep({ ...base, placing: true, powerGen: 0 })).toBeNull());
+  it('never offers to place a READY building when no base is left to place it by', () => {
+    expect(nextStep({ ...base, readyToPlace: 'Power Plant', structures: 0, mcvs: 1 })).toMatch(/MCV/);
+    expect(nextStep({ ...base, readyToPlace: 'Power Plant', structures: 0, mcvs: 0, recovering: true })).toMatch(/on its way/);
+  });
   it('points at a finished building before anything else', () =>
     expect(nextStep({ ...base, readyToPlace: 'Power Plant', powerGen: 0 })).toMatch(/Power Plant is ready/));
   it('walks a new player through the starter chain', () => {
@@ -104,9 +108,20 @@ describe('nextStep', () => {
   });
   it('warns about low power with the numbers', () => expect(nextStep({ ...base, powerGen: 50, powerUse: 80 })).toMatch(/50\/80/));
   it('gives the recovery action', () => {
-    expect(nextStep({ ...base, recovering: true })).toMatch(/end recovery/);
+    expect(nextStep({ ...base, recovering: true })).toMatch(/end it early/);
     expect(nextStep({ ...base, recovering: true, structures: 0 })).toMatch(/MCV is on its way/);
+    expect(nextStep({ ...base, recovering: true, powerGen: 0, powerUse: 0 })).toMatch(/power plant, then barracks/);
+    expect(nextStep({ ...base, recovering: true, canTrainInfantry: false })).toMatch(/build barracks to finish recovery/);
   });
   it('does not nag about the next building while one is under way', () =>
     expect(nextStep({ ...base, powerGen: 0, powerUse: 0, building: true, hasRefinery: false })).toBeNull());
+});
+
+describe('rejectText', () => {
+  it('explains the refusals a player can trigger, and never shows a raw code', () => {
+    expect(rejectText('WORLD_EDGE')).toMatch(/end of the world/);
+    expect(rejectText('NOT_SELLABLE')).toMatch(/cannot be sold/);
+    expect(rejectText('SOME_NEW_CODE')).toBe('Order rejected: some new code.');
+    expect(rejectText(undefined)).toBe('Order rejected.');
+  });
 });
