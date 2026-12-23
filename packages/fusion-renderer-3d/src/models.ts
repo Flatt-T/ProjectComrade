@@ -445,6 +445,8 @@ function hound(m: Model) {
   k.sphere(0.009, 0, 0.16, 0.21, F(C.black));
   for (const s of [-1, 1]) k.cone(0.014, 0.04, s * 0.025, 0.21, 0.11, F(C.rust, 0.6), 6); // ears
   k.torus(0.04, 0.008, 0, 0.15, 0.08, { ...T(), rx: Math.PI / 2 - 0.3 }); // collar
+  k.rbox(0.085, 0.03, 0.15, 0, 0.165, -0.01, T(0.9), 0.012); // team harness vest: owner reads from above
+  for (const x of [-0.042, 0.042]) k.box(0.008, 0.05, 0.12, x, 0.14, -0.01, T(0.8)); // vest side panels
   k.cyl(0.006, 0.012, 0.08, 0, 0.15, -0.13, { ...F(C.rust, 0.7), rx: -0.9 }, 6); // tail
   for (const [x, z, side] of [[-0.03, 0.07, 'legL'], [0.03, 0.07, 'legR'], [-0.03, -0.07, 'legR'], [0.03, -0.07, 'legL']] as const) {
     m.part(side, [x, 0.1, z], kk => { kk.cyl(0.011, 0.009, 0.1, x, 0.05, z, F(C.rust, 0.6), 6); kk.sphere(0.012, x, 0.006, z + 0.005, F(C.rust, 0.5)); }, { amp: 0.7 });
@@ -605,6 +607,7 @@ function unitModel(a: UnitArchetype): ModelParts {
       for (const s of [-1, 1]) { k.cyl(0.022, 0.022, 0.02, s * 0.18, 0.3, 0.555, { ...G(L.lamp), rx: Math.PI / 2 }); k.box(0.03, 0.02, 0.01, s * 0.24, 0.36, -0.57, G(L.red)); }
       k.rbox(0.56, 0.3, 0.76, 0, 0.42, -0.12, T(0.88), 0.03); // folded base module
       k.rbox(0.6, 0.04, 0.8, 0, 0.58, -0.12, F(C.roof), 0.012);
+      k.rbox(0.44, 0.014, 0.6, 0, 0.606, -0.12, T(0.95), 0.006); // team roof panel: owner reads from above
       for (let i = 0; i < 3; i++) k.box(0.005, 0.24, 0.7, 0.281, 0.42, -0.12 + (i - 1) * 0.001, F(C.metal, 0.6)); // panel seams
       k.stripes(0.56, 0, 0.29, 0.287, 8);
       k.rbox(0.14, 0.08, 0.14, -0.15, 0.64, -0.3, F(C.metal), 0.015); // roof plant
