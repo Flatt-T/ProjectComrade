@@ -2,6 +2,7 @@
 // top-down 3/4 view (Dune) and 2:1 isometric (RA2). Terrain is painted per pixel with
 // relief lighting; buildings and vehicles are 3D-forged sprites (see ./art). All art is
 // original and procedural; sprites are chosen by `shape` key so they can be replaced.
+import { playerColor } from './colors.js';
 import { LEPTONS } from './core.js';
 import { WARP_TICKS } from './game.js';
 import type { Effect, Entity, Game, Projectile } from './game.js';
@@ -163,7 +164,7 @@ export class FusionRenderer {
   }
 
   private style(owner: number): ArtStyle { return styleFor(this.game.pack.id, this.game.players[owner]?.side ?? ''); }
-  private teamColor(owner: number): RGB { return hexToRgb(this.game.players[owner]?.color ?? '#9a9a9a'); }
+  private teamColor(owner: number): RGB { return hexToRgb(this.game.players[owner] ? playerColor(this.game, owner) : '#9a9a9a'); }
 
   private sprite(key: string, make: () => Sprite): Sprite {
     let s = this.sprites.get(key);
@@ -721,7 +722,7 @@ export class FusionRenderer {
     const { ctx, game } = this;
     const def = game.pack.structures[e.type];
     const style = this.style(e.owner), team = this.teamColor(e.owner);
-    const color = game.players[e.owner]?.color ?? '';
+    const color = (game.players[e.owner] ? playerColor(game, e.owner) : '');
     const origin = this.project(e.cx, e.cy);
     const grow = Math.min(1, (game.tick - e.born + 1) / (def.wall ? 8 : 36));
     const off = !!def.needsPower && game.lowPower(e.owner);
@@ -863,7 +864,7 @@ export class FusionRenderer {
     const bob = def.kind === 'naval' ? Math.sin(this.frame / 18 + e.id) * 0.9 : lift ? Math.sin(this.frame / 25 + e.id) * 1.5 : 0;
     const p = { x: ground.x, y: ground.y - lift + bob };
     const style = this.style(e.owner), team = this.teamColor(e.owner);
-    const color = game.players[e.owner]?.color ?? '';
+    const color = (game.players[e.owner] ? playerColor(game, e.owner) : '');
     if (lift) {
       const size = FLYING.has(def.shape) ? (def.shape === 'kirov' ? 26 : 13) : 6;
       ctx.fillStyle = 'rgba(0,0,0,0.25)';
@@ -1281,7 +1282,7 @@ export class FusionRenderer {
           // The MCV folds away as the Construction Yard unfolds out of it.
           const def = fx.item ? game.pack.units[fx.item] : undefined;
           if (!def) break;
-          const owner = fx.owner ?? 0, style = this.style(owner), team = this.teamColor(owner), color = game.players[owner]?.color ?? '';
+          const owner = fx.owner ?? 0, style = this.style(owner), team = this.teamColor(owner), color = game.players[owner] ? playerColor(game, owner) : '';
           const r = this.rot(96);
           const s = this.sprite(`h|${def.shape}|${style}|${color}|${r.key}`, () => bake(hullMesh(def.shape, style, team).rotated(r.angle), this.view));
           const k = Math.max(0, 1 - t * 1.8);
@@ -1294,7 +1295,7 @@ export class FusionRenderer {
         case 'sell': {
           const def = fx.item ? game.pack.structures[fx.item] : undefined;
           if (!def || def.floor || def.wall) break;
-          const owner = fx.owner ?? 0, style = this.style(owner), team = this.teamColor(owner), color = game.players[owner]?.color ?? '';
+          const owner = fx.owner ?? 0, style = this.style(owner), team = this.teamColor(owner), color = game.players[owner] ? playerColor(game, owner) : '';
           const s = this.sprite(`b|${def.shape}|${def.w}x${def.h}|${style}|${color}`, () => bake(buildingMesh(def.shape, def.w, def.h, style, team), this.view));
           const o = this.project(fx.x2, fx.y2);
           this.construct(s, o.x, o.y, Math.max(0, 1 - t), fx.x2, fx.y2, def.w, def.h);
@@ -1579,7 +1580,7 @@ export class FusionRenderer {
     }
     if (ok && !def.floor && !def.wall) {
       const style = this.style(this.viewer), team = this.teamColor(this.viewer);
-      const color = player?.color ?? '';
+      const color = player ? playerColor(game, this.viewer) : '';
       const s = this.sprite(`b|${def.shape}|${def.w}x${def.h}|${style}|${color}`, () => bake(buildingMesh(def.shape, def.w, def.h, style, team), this.view));
       const o = this.project(this.ghost.x, this.ghost.y);
       this.blit(s, o.x, o.y, 0.55);
@@ -1648,7 +1649,7 @@ export class FusionRenderer {
       if (e.hp <= 0) continue;
       const cell = game.cellOf(e);
       if (e.owner !== this.viewer && viewer && !(e.kind === 'structure' ? viewer.explored[cell] : viewer.visible[cell])) continue;
-      g.fillStyle = game.players[e.owner]?.color ?? '#999';
+      g.fillStyle = game.players[e.owner] ? playerColor(game, e.owner) : '#999';
       if (e.kind === 'structure') g.fillRect(e.cx * sx, e.cy * sy, Math.max(2, e.w * sx), Math.max(2, e.h * sy));
       else g.fillRect(Math.floor(e.x / LEPTONS) * sx, Math.floor(e.y / LEPTONS) * sy, Math.max(2, sx), Math.max(2, sy));
     }

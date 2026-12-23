@@ -139,6 +139,14 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to fa7d… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // PW37 owner colours: players who share a faction colour (every commander
+    // in the persistent world) are painted in distinct per-slot colours by the
+    // renderers. Presentation only; engine-compat against fa7d…/b8d6…: IDENTICAL.
+    artifact: '1e3c21cd8a71931791f489cf60f9c35bce7365c0fc3496581fa7fc466eaacc74',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to fa7d… (≡ b8d6…) from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

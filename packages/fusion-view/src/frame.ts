@@ -12,6 +12,7 @@
 // structures where explored, disguised enemies hidden), but it is not the
 // secure server-filtered projection of ENG-039 and must never claim to be.
 import { LEPTONS } from '../../fusion/src/core.js';
+import { playerColor } from '../../fusion/src/colors.js';
 import type { Entity, Game } from '../../fusion/src/game.js';
 import type { UnitKind } from '../../fusion/src/rules.js';
 import { BRIDGE_V1, type SpanCondition, spanCondition } from '../../fusion/src/bridges.js';
@@ -262,7 +263,7 @@ export function buildRenderFrame(game: Game, viewer: number, opts: FrameOptions 
     entities.push(Object.freeze({
       id: e.id, type: e.type, kind: e.kind, unitKind,
       owner: e.owner, relation: observer ? (e.owner < 0 ? 'neutral' : 'enemy') : relationOf(game, viewer, e.owner),
-      color: game.players[e.owner]?.color ?? NEUTRAL,
+      color: game.players[e.owner] ? playerColor(game, e.owner) : NEUTRAL,
       x: e.x / LEPTONS, y: e.y / LEPTONS, px: e.px / LEPTONS, py: e.py / LEPTONS,
       cx: e.kind === 'structure' ? e.cx : Math.floor(e.x / LEPTONS),
       cy: e.kind === 'structure' ? e.cy : Math.floor(e.y / LEPTONS),

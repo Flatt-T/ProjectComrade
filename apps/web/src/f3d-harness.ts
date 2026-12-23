@@ -7,6 +7,7 @@ import { ECONOMY_V1, FUSIONS, Game, LocalSession, PACKS, WORLDGEN_DEFAULT, seamB
 import { FusionRenderer3D } from '../../../packages/fusion-renderer-3d/src/renderer';
 import { structureArchetype, unitArchetype } from '../../../packages/fusion-renderer-3d/src/models';
 import { FusionRenderer } from '../../../packages/fusion/src/render';
+import { worldPack } from '../../../packages/fusion/src/worldpack';
 import { maxZoomOf } from './view3d';
 
 const q = new URLSearchParams(location.search);
@@ -20,9 +21,21 @@ const mapId = q.get('map') ?? pack.maps.find(m => (m.starts?.length ?? 2) >= cou
 // ?seamless=1: a frontier region at a world offset (THU-2943), to see the land beyond its edges.
 // &tx=&ty= pick the world tile; &seambridges=1 lays the seam bridge halves; &at=x,y centres the camera.
 const seamless = q.get('seamless') === '1';
+// PW37 contact sheets: ?sheet=<page>&per=24 lays out one page of the composed
+// universal persistent-world pack (every runtime unit id), each unit on both
+// teams, labelled with its id, on a still battlefield. Add &r=2d for "before".
+const sheet = q.has('sheet') ? Math.max(0, Number(q.get('sheet'))) : -1;
+const per = Math.max(1, Number(q.get('per') ?? 24));
 const tileX = Number(q.get('tx') ?? 1), tileY = Number(q.get('ty') ?? 0);
 const td = PACKS.td;
-const game = seamless
+const universal = sheet >= 0 ? worldPack().pack : null;
+const game = universal
+  ? new Game({
+    pack: universal, mapId: 'worldgen', seed,
+    worldgen: worldgenSpecFor(universal, WORLDGEN_DEFAULT, seed),
+    players: [0, 1].map(i => ({ name: `Team ${i + 1}`, faction: universal.factions[i % universal.factions.length].id, ai: false })),
+  })
+  : seamless
   ? new Game({
     pack: td, mapId: 'worldgen', seed,
     worldgen: {
@@ -113,6 +126,55 @@ if (q.get('gallery') === '1' && renderer instanceof FusionRenderer3D) {
   }
 }
 
+const sheetLabels: { id: number; el: HTMLElement }[] = [];
+let sheetFit = 0;
+if (sheet >= 0) {
+  const ids = Object.keys(game.pack.units).sort();
+  const pageIds = ids.slice(sheet * per, sheet * per + per);
+  const { w, h } = game.map;
+  // Aircraft hover anywhere; naval craft need water; everything else needs drivable land.
+  const landOk = (k: number, kind: string) => {
+    const t = game.pack.terrains[game.map.terrain[k]];
+    if (game.map.occupied[k] || game.unitInCell(k)) return false;
+    return kind === 'aircraft' ? true : kind === 'naval' ? !!t.water : !t.water && !!t.vehicle;
+  };
+  // Nearest free cell pair (team 1 beside team 2) to a grid slot around the map centre.
+  const near = (cx: number, cy: number, kind: string) => {
+    for (let r = 0; r < 40; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+      const x = cx + dx, y = cy + dy;
+      if (x < 2 || y < 2 || x >= w - 3 || y >= h - 2) continue;
+      if (landOk(y * w + x, kind) && landOk(y * w + x + 1, kind)) return { x, y };
+    }
+    return null;
+  };
+  const cols = 5, gap = 5, gx = Math.floor(w / 2) - Math.floor(cols * gap / 2), gy = Math.floor(h / 2) - 12;
+  const layer = document.createElement('div');
+  layer.style.cssText = 'position:absolute;inset:0;z-index:3;pointer-events:none;';
+  document.body.append(layer);
+  pageIds.forEach((id, i) => {
+    const def = game.pack.units[id];
+    const spot = near(gx + (i % cols) * gap, gy + Math.floor(i / cols) * gap, def.kind);
+    if (!spot) return;
+    const a = game.spawnUnit(id, 0, spot.y * w + spot.x);
+    game.spawnUnit(id, 1, spot.y * w + spot.x + 1);
+    a.order = 'idle' as typeof a.order;
+    const el = document.createElement('span');
+    el.innerHTML = '';
+    const nm = document.createElement('b'); nm.textContent = `${def.name ?? id} · ${unitArchetype(game, id)}`;
+    const ix = document.createElement('div'); ix.textContent = id;
+    ix.style.cssText = 'font-size:9px;opacity:.8;word-break:break-all;';
+    el.append(nm, ix);
+    el.style.cssText = 'position:absolute;transform:translate(-50%,0);max-width:190px;text-align:center;font:11px/1.15 ui-monospace,monospace;color:#f4f7ee;background:rgba(0,0,0,.7);padding:1px 4px;';
+    layer.append(el);
+    sheetLabels.push({ id: a.id, el });
+  });
+  for (const e of game.entities.values()) if (e.kind === 'unit') e.order = 'idle' as typeof e.order;
+  // The paused sheet never computes sight: show it all, as the 3D observer view does.
+  for (const p of game.players) { p.explored.fill(1); p.visible.fill(1); }
+  (window as unknown as { __sheet?: unknown }).__sheet = { page: sheet, pages: Math.ceil(ids.length / per), total: ids.length, ids: pageIds, placed: sheetLabels.map(l => game.entities.get(l.id)?.type) };
+}
+
 // ?territory=1: the THU-2944 territory economy on, with a walled claim for
 // player 1 near the start and one for player 2, to review the border outlines.
 if (q.get('territory') === '1') {
@@ -157,7 +219,29 @@ let last = performance.now();
 const pct = (p: number) => { const s = [...frames].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * p))] : 0; };
 function loop(now: number) {
   const dt = now - last; last = now;
-  const alpha = session.update(Math.min(dt, 250));
+  // A contact sheet is a still battlefield: models animate, the simulation does not.
+  const alpha = sheet >= 0 ? 1 : session.update(Math.min(dt, 250));
+  if (sheet >= 0 && sheetLabels.length) {
+    const units = [...game.entities.values()].filter(e => e.kind === 'unit');
+    const pts = units.map(e => renderer.toScreen(e.x, e.y));
+    if (sheetFit < 60) {
+      // Fit the page: centre on the group, then zoom until every model sits inside a margin.
+      const cx = units.reduce((t, e) => t + e.x, 0) / units.length / 256, cy = units.reduce((t, e) => t + e.y, 0) / units.length / 256;
+      renderer.centerOn(Math.floor(cx), Math.floor(cy));
+      const m = 70, inside = pts.every(p => p.x > m && p.y > m && p.x < canvas.width - m && p.y < canvas.height - m);
+      renderer.camera.zoom = Math.max(0.05, Math.min(maxZoomOf(renderer), renderer.camera.zoom * (inside ? 1.04 : 0.9)));
+      renderer.clampCamera();
+      sheetFit++;
+      if (sheetFit === 60 && !inside) sheetFit = 40;
+    }
+    for (const l of sheetLabels) {
+      const e = game.entities.get(l.id);
+      if (!e) continue;
+      const p = renderer.toScreen(e.x, e.y);
+      l.el.style.left = `${p.x + 10}px`; l.el.style.top = `${p.y + 18}px`;
+    }
+    (window as unknown as { __sheetReady?: boolean }).__sheetReady = sheetFit >= 60;
+  }
   const t0 = performance.now();
   renderer.draw(alpha);
   frames.push(performance.now() - t0);

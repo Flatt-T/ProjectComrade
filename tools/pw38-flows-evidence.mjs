@@ -239,7 +239,7 @@ await step('crossing', async () => {
   // A single-region test world has no land beyond any edge: then this step records the refusal only.
   for (const edge of edges.slice(0, 6)) {
     await ev(id => { window.__comradeWorld.renderer.selected = new Set([id]); }, u.id);
-    await ev(([x, y]) => window.__comradeWorld.renderer.centerOn((x + 0.5) * 256, (y + 0.5) * 256), [edge.x, edge.y]);
+    await ev(([x, y]) => window.__comradeWorld.renderer.centerOn(x, y), [edge.x, edge.y]); // cells
     await page.waitForTimeout(600);
     const p = await canvasPoint((edge.x + 0.5) * 256, (edge.y + 0.5) * 256);
     await page.mouse.click(p.x, p.y);

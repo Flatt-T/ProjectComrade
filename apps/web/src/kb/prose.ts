@@ -125,6 +125,7 @@ export const PERSISTENT_WORLD = [
   h2('Build your base'),
   p('Click your MCV, then click it again (or press D) to set up your Construction Yard. If the ground is not suitable, you are told why: move the MCV to open, level ground off the roads and try again. The Next card in the sidebar always suggests one useful step, such as your first power plant or refinery.'),
   p('Click a building in the sidebar to start it. Each tab builds one structure at a time; units can queue up to nine. When a building is finished its card shows READY: click it, then click the map to place it. Right-click a card to cancel and get your credits back. If a spot is not allowed, the outline turns red and says why, such as too far from your buildings, something in the way, or uneven ground.'),
+  p('Every commander\'s units and buildings wear their own colour, on the battlefield and on the minimap, so you can tell friend from foe even when two players field the same packs.'),
   p('The minimap comes online once you own a powered radar building, and goes dark again on low power. Click or drag on it to move the view. The ? button opens this help.'),
   h2('One continuous world'),
   p('The world has no loading screens and no zones to pick. Scroll past the edge of the view and the camera carries on into the next stretch of land, wherever you have forces. Land where you have no forces yet is the edge of the known world: send units across to see further.'),
