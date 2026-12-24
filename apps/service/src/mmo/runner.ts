@@ -218,6 +218,8 @@ export class RegionRunner {
   /** Content fingerprints this build restores: its own plus presentation-equivalent ones. */
   private acceptedContent?: Set<string>;
   private replayGoal?: { from: number; to: number };
+  /** How the start restored, shown with later phases (e.g. which checkpoint, what was refused). */
+  private restoreNote = '';
   /** What a starting runner is doing right now, for players waiting on it. */
   startProgress: { phase: string; tick?: number; targetTick?: number; sinceMs: number } = { phase: 'idle', sinceMs: Date.now() };
   /** THU-2943: owners whose 'visitor' join is being journaled right now. */
@@ -457,6 +459,8 @@ export class RegionRunner {
       replayFrom = BigInt(snap.last_applied_seq);
       this.lastAppliedSeq = replayFrom;
       restored = true;
+      const refusedSummary = Object.entries(rejected).map(([k, n]) => `${k} x${n}`).join(', ');
+      this.restoreNote = `checkpoint ${attemptedSnapshots}${refusedSummary ? `; refused ${refusedSummary}` : ''}`;
       this.opts.log('region-restored', {
         regionId: this.opts.regionId, tick: this.game.tick, epoch: this.epoch,
         snapshotId: snap.snapshot_id, replayFrom: replayFrom.toString(),
@@ -628,7 +632,7 @@ export class RegionRunner {
 
   /** Step the sim forward to `tick`, bounded per call so the event loop stays live. */
   private setPhase(phase: string): void {
-    this.startProgress = { phase, sinceMs: Date.now() };
+    this.startProgress = { phase: this.restoreNote && phase !== 'restoring checkpoint' ? `${phase} [${this.restoreNote}]` : phase, sinceMs: Date.now() };
     this.opts.log('region-start-phase', { regionId: this.opts.regionId, phase });
   }
 
@@ -1120,6 +1124,7 @@ export class RegionRunner {
       'select max(simulation_tick)::text as t from region_event where region_id = $1 and event_seq > $2',
       [this.opts.regionId, afterSeq.toString()]);
     this.replayGoal = last?.t ? { from: startTick, to: Number(last.t) } : undefined;
+    if (this.replayGoal) this.restoreNote += `; ${((this.replayGoal.to - this.replayGoal.from) * this.opts.tickMs / 3_600_000).toFixed(1)}h of play to replay`;
     for (;;) {
       const events = await listRegionEventsAfter(this.opts.regionId, cursor, kinds, 256);
       if (!events.length) break;
