@@ -217,6 +217,7 @@ export class RegionRunner {
   private regionFingerprints?: RegionFingerprints;
   /** Content fingerprints this build restores: its own plus presentation-equivalent ones. */
   private acceptedContent?: Set<string>;
+  private replayGoal?: { from: number; to: number };
   /** What a starting runner is doing right now, for players waiting on it. */
   startProgress: { phase: string; tick?: number; targetTick?: number; sinceMs: number } = { phase: 'idle', sinceMs: Date.now() };
   /** THU-2943: owners whose 'visitor' join is being journaled right now. */
@@ -560,6 +561,7 @@ export class RegionRunner {
 
     // Resolve pending journal inputs at their recorded ticks before advancing
     // the region through elapsed wall time.
+    this.replayGoal = undefined;
     this.setPhase('applying pending orders');
     await this.applyUnappliedEvents();
     this.setPhase('catching up time away');
@@ -649,7 +651,11 @@ export class RegionRunner {
       this.stats.ticksStepped++;
       if (performance.now() - lastYield > 100) {
         lastYield = performance.now();
-        if (!this.running) { this.startProgress.tick = game.tick; this.startProgress.targetTick = tick; }
+        if (!this.running) {
+          const goal = this.replayGoal;
+          this.startProgress.tick = goal ? game.tick - goal.from : game.tick;
+          this.startProgress.targetTick = goal ? Math.max(1, goal.to - goal.from) : tick;
+        }
         if (!this.running && lastYield - this.lastRecoveryProgress >= 30_000) {
           this.lastRecoveryProgress = lastYield;
           this.opts.log('region-recovery-progress', { regionId: this.opts.regionId, tick: game.tick, targetTick: tick });
@@ -1107,6 +1113,13 @@ export class RegionRunner {
       return fanout.get(seq) ?? [];
     };
     let replayed = 0;
+    // Overall replay progress for waiting players: from the restored tick to the
+    // last journaled tick, not per event (advanceTo only sees the next event).
+    const startTick = this.game!.tick;
+    const last = await mmoOne<{ t: string | null }>(
+      'select max(simulation_tick)::text as t from region_event where region_id = $1 and event_seq > $2',
+      [this.opts.regionId, afterSeq.toString()]);
+    this.replayGoal = last?.t ? { from: startTick, to: Number(last.t) } : undefined;
     for (;;) {
       const events = await listRegionEventsAfter(this.opts.regionId, cursor, kinds, 256);
       if (!events.length) break;
