@@ -238,8 +238,8 @@ export function packDigest(packId: string): string {
 }
 
 /** Compute the full fingerprint set for a region sim spec + rules profile. */
-export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile, packOverride?: string): RegionFingerprints {
-  const engine = engineFingerprint();
+export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile, packOverride?: string, engineOverride?: string): RegionFingerprints {
+  const engine = engineOverride ?? engineFingerprint();
   const pack = packOverride ?? packDigest(spec.packId);
   const rulesHash = sha256(canonicalize(rules));
   // F3D: a region generated with bridges also pins the capability that reads
@@ -265,9 +265,13 @@ export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile, 
  * today plus those computed with presentation-equivalent earlier pack digests.
  */
 export function acceptedContentFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile): Set<string> {
-  const accepted = new Set([regionFingerprints(spec, rules).content]);
-  for (const { digest } of PRESENTATION_EQUIVALENT_PACK_DIGESTS[spec.packId] ?? []) {
-    accepted.add(regionFingerprints(spec, rules, digest).content);
-  }
+  // Engine identities: the one this build stamps, plus the raw digest of every
+  // artifact already verified to replay identically to it (a build whose
+  // artifact path was missing or unlisted stamps the raw digest instead).
+  const current = engineFingerprint();
+  const engines = new Set([current, ...VERIFIED_BETA_ENGINES.filter(v => v.checkpointEngine === current).map(v => v.artifact)]);
+  const packs = [undefined, ...(PRESENTATION_EQUIVALENT_PACK_DIGESTS[spec.packId] ?? []).map(e => e.digest)];
+  const accepted = new Set<string>();
+  for (const engine of engines) for (const pack of packs) accepted.add(regionFingerprints(spec, rules, pack, engine).content);
   return accepted;
 }

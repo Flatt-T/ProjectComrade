@@ -6,9 +6,9 @@
 // presentation-only, record the old digest in
 // PRESENTATION_EQUIVALENT_PACK_DIGESTS (with evidence) before re-pinning;
 // if it changes simulation data, persistent regions need a migration.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  PRESENTATION_EQUIVALENT_PACK_DIGESTS, acceptedContentFingerprints, packDigest, regionFingerprints,
+  PRESENTATION_EQUIVALENT_PACK_DIGESTS, VERIFIED_BETA_ENGINES, acceptedContentFingerprints, packDigest, regionFingerprints,
 } from '../../apps/service/src/mmo/fingerprints';
 import { PERSISTENT_RULES_V1 } from '../../packages/contracts/src/index';
 import type { RegionSimSpec } from '../../apps/service/src/mmo/runner';
@@ -38,6 +38,21 @@ describe('persistent pack digest pin', () => {
     // Anything else is still refused.
     expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, 'f'.repeat(64)).content)).toBe(false);
     expect(accepted.size).toBe(3); // today's, pre-Starfront and pre-original-era
+  });
+
+  it('accepts checkpoints stamped with the raw digest of a verified-equivalent engine', () => {
+    const checkpointEngine = VERIFIED_BETA_ENGINES[0].checkpointEngine;
+    vi.stubEnv('COMRADE_ENGINE_SHA', checkpointEngine);
+    try {
+      const spec: RegionSimSpec = { packId: 'leviathan', mapId: 'leviathan-isles', seed: 42, players: [] };
+      const accepted = acceptedContentFingerprints(spec, PERSISTENT_RULES_V1);
+      for (const v of VERIFIED_BETA_ENGINES) {
+        expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, undefined, v.artifact).content)).toBe(true);
+      }
+      expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, undefined, 'e'.repeat(64)).content)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('packs with no recorded equivalents accept only their own fingerprint', () => {

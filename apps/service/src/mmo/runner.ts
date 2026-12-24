@@ -397,6 +397,7 @@ export class RegionRunner {
     // carry NULL and remain runnable (their content is unverifiable, so it is
     // never stamped with a digest it did not demonstrably run).
     this.regionFingerprints = regionFingerprints(spec, this.opts.rules);
+    this.packIdForDiagnosis = spec.packId;
     this.acceptedContent = acceptedContentFingerprints(spec, this.opts.rules);
     const storedFp = this.region.fingerprints as RegionFingerprints | null | undefined;
     if (storedFp?.content && !this.acceptedContent.has(storedFp.content)) {
@@ -417,7 +418,8 @@ export class RegionRunner {
     const rejected: Record<string, number> = {};
     const reject = (why: string) => {
       rejected[why] = (rejected[why] ?? 0) + 1;
-      this.startProgress.phase = `restoring checkpoint (${attemptedSnapshots} checked; rejected ${Object.entries(rejected).map(([k, n]) => `${k} ${n}`).join(', ')})`;
+      if (why.startsWith('fingerprint') && !this.fingerprintDiagnosis) this.logFingerprintDiagnosis();
+      this.startProgress.phase = `restoring checkpoint (${attemptedSnapshots} checked; rejected ${Object.entries(rejected).map(([k, n]) => `${k} ${n}`).join(', ')})${this.fingerprintDiagnosis ? ` {${this.fingerprintDiagnosis}}` : ''}`;
     };
     for await (const snap of recoverySnapshots(this.opts.regionId)) {
       attemptedSnapshots++;
@@ -460,6 +462,7 @@ export class RegionRunner {
       this.lastAppliedSeq = replayFrom;
       restored = true;
       const refusedSummary = Object.entries(rejected).map(([k, n]) => `${k} x${n}`).join(', ');
+      if (Object.keys(rejected).some(k => k.startsWith('fingerprint'))) this.logFingerprintDiagnosis();
       this.restoreNote = `checkpoint ${attemptedSnapshots}${refusedSummary ? `; refused ${refusedSummary}` : ''}`;
       this.opts.log('region-restored', {
         regionId: this.opts.regionId, tick: this.game.tick, epoch: this.epoch,
@@ -631,6 +634,16 @@ export class RegionRunner {
   }
 
   /** Step the sim forward to `tick`, bounded per call so the event loop stays live. */
+  /** Components of this build's fingerprint, so a refused one can be traced offline. */
+  private fingerprintDiagnosis = '';
+  private logFingerprintDiagnosis(): void {
+    const f = this.regionFingerprints;
+    if (!f) return;
+    this.fingerprintDiagnosis = `pack ${this.packIdForDiagnosis} ${f.pack} rules ${f.rules} worldgen ${f.worldgen} engine ${f.engine}`;
+    this.opts.log('region-fingerprint-components', { regionId: this.opts.regionId, ...f });
+  }
+  private packIdForDiagnosis = '';
+
   private setPhase(phase: string): void {
     this.startProgress = { phase: this.restoreNote && phase !== 'restoring checkpoint' ? `${phase} [${this.restoreNote}]` : phase, sinceMs: Date.now() };
     this.opts.log('region-start-phase', { regionId: this.opts.regionId, phase });
