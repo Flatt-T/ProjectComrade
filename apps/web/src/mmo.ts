@@ -375,7 +375,10 @@ export class PersistentSession implements Session {
 }
 
 /** How far behind the authoritative tick the client sim trails (≈0.67 s). */
-const RENDER_DELAY_TICKS = 10;
+// Orders are applied and fanned out as soon as they commit (gateway
+// applyNow + dispatchNow), so a journaled effect reaches the browser well
+// inside 6 ticks (400 ms); 10 ticks made every order feel sluggish.
+const RENDER_DELAY_TICKS = 6;
 
 /** Restore a region snapshot into a runnable Game (packs by id). */
 export function gameFromSnapshot(state: SnapshotState): Game {

@@ -296,5 +296,7 @@ export function restoreGame(json: string, packs: RulePack[]): Game {
   game.territory = typeof snap.state.territory === 'string' ? b64ToI32(snap.state.territory) : null;
   g.worldgenSpec = snap.setup.worldgen;
   g.hooks = {};
+  // Land clearings drop the home-field claim the seed regenerated (live cells were saved).
+  game.applyLandClearings(false);
   return game;
 }

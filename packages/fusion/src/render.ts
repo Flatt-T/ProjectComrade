@@ -991,6 +991,22 @@ export class FusionRenderer {
   /** Iron Curtain / planetary shield sheen, tractor lock, and a blinking planted charge. */
   private statusMarks(e: Entity, p: { x: number; y: number }, r: number) {
     const { ctx, game } = this;
+    // Settling protection: everyone can see who cannot attack or be attacked yet.
+    if (game.persistent && e.owner >= 0 && game.players[e.owner]?.newcomerProtected) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(120,210,255,${0.55 + 0.25 * Math.sin(this.frame / 9)})`;
+      ctx.lineWidth = e.kind === 'structure' ? 2 : 1.4;
+      ctx.setLineDash(e.kind === 'structure' ? [6, 4] : [3, 3]);
+      ctx.beginPath(); ctx.ellipse(p.x, p.y - r * 0.3, r * 1.1, r * 0.75, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+      if (e.kind === 'structure') {
+        const sx = p.x, sy = p.y - r * 1.05;
+        ctx.fillStyle = 'rgba(120,210,255,0.9)';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 6); ctx.lineTo(sx + 5, sy - 4); ctx.lineTo(sx + 4, sy + 2); ctx.lineTo(sx, sy + 6);
+        ctx.lineTo(sx - 4, sy + 2); ctx.lineTo(sx - 5, sy - 4); ctx.closePath(); ctx.fill();
+      }
+    }
     if (e.invulnUntil > game.tick) {
       const shielded = game.effects.some(fx => fx.kind === 'shield' && fx.owner === e.owner);
       ctx.globalCompositeOperation = 'lighter';

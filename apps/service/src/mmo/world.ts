@@ -28,7 +28,7 @@ import {
   allianceSetPermissions, allianceDisband, allianceForPlayer, allianceMembers, setAutoRepair,
   availableShieldSeconds, committedShieldSeconds, armShieldRecord, clearShieldRecord,
   compoundForPlayer, createSettlement, getSettlement, scheduleJob,
-  closeRecoveryEpisode, saveProtectionRecord,
+  closeRecoveryEpisode, saveProtectionRecord, updateSettlementProtection,
   adjustPowerup, createTradeOfferTx, openTradeOffersForPlayer, powerupBalance, resolveTradeOfferTx,
   shieldBalancesTx, tradeOfferById, transferEarnedShieldSeconds, utcShieldDay,
   createTransfer, liveTransferForEntity, transitionTransfer,
@@ -652,6 +652,35 @@ export function createWorldHandler(rules: MmoRulesProfile = PERSISTENT_RULES_V1)
           return {
             result: { accepted: true, sold: action.entityId, refund },
             sim: [{ slot: ctx.slot, command: { t: 'sell', id: simId } }],
+          };
+        }
+        case 'endSetupProtection': {
+          // The player chose to fight now: their newcomer setup protection ends
+          // at once (it otherwise ends after an hour online or a day). The
+          // settlement record is the authority; the sim mirror drops the flag
+          // at the same journal boundary.
+          if (ctx.slot === undefined) return { result: { accepted: false, reason: 'UNKNOWN_PLAYER' } };
+          const { rows } = await tx.query<{ settlement_id: string; protection: unknown }>(
+            `select s.settlement_id, s.protection
+               from settlement s
+               join region r on r.region_id = s.region_id
+              where s.player_id = $1
+                and r.world_id = (select world_id from region where region_id = $2)
+                and coalesce(s.protection->>'status', 'ended') <> 'ended'
+              for update of s`,
+            [ctx.playerId, ctx.regionId]);
+          let ended = 0;
+          for (const row of rows) {
+            let rec: ProtectionRecord;
+            try { rec = parseProtectionRecord(row.protection); } catch { continue; }
+            if (rec.kind !== 'NEWCOMER' || rec.status === 'ended') continue;
+            await updateSettlementProtection(tx, row.settlement_id, { ...rec, status: 'ended', onlineSinceMs: null });
+            ended++;
+          }
+          if (!ended) return { result: { accepted: false, reason: 'NOT_PROTECTED' } };
+          return {
+            result: { accepted: true, ended: true },
+            sim: [{ slot: ctx.slot, command: { t: 'setNewcomerProtection', slot: ctx.slot, on: false } }],
           };
         }
         case 'endRecovery': {

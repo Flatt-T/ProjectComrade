@@ -702,6 +702,8 @@ export type MmoWorldAction =
   | { t: 'selectShield'; compoundId: MmoId; seconds: number }
   | { t: 'clearShield'; compoundId: MmoId }
   | { t: 'endRecovery'; compoundId: MmoId }
+  /** End your own newcomer setup protection early, so your forces can fight. */
+  | { t: 'endSetupProtection' }
   | { t: 'settle'; regionId: MmoId; faction: Faction; x: number; y: number; loadout?: Loadout }
   | { t: 'chat'; channel: 'region' | 'alliance'; text: string }
   | { t: 'ping'; x: number; y: number }
@@ -984,7 +986,7 @@ const faction = (x: unknown): x is Faction => typeof x === 'string' && /^[a-z0-9
 
 const SIM_KINDS = new Set(['move', 'attackMove', 'attack', 'fireAt', 'guard', 'scatter', 'stop', 'deploy', 'harvest', 'enter', 'repairBridge', 'build', 'cancel', 'place', 'repair', 'rally', 'super']);
 const WORLD_KINDS = new Set(['sell', 'pack', 'unpack', 'redeploy', 'barterOffer', 'barterAccept', 'barterDecline', 'barterCancel',
-  'selectShield', 'clearShield', 'endRecovery', 'settle', 'chat', 'ping', 'objectiveClaim', 'engineerRequest', 'engineerConsent', 'engineerCancel', 'engineerConsentList',
+  'selectShield', 'clearShield', 'endRecovery', 'endSetupProtection', 'settle', 'chat', 'ping', 'objectiveClaim', 'engineerRequest', 'engineerConsent', 'engineerCancel', 'engineerConsentList',
   'allianceCreate', 'allianceInvite', 'allianceJoin', 'allianceLeave', 'allianceKick',
   'allianceSetPermissions', 'allianceDisband', 'setAutoRepair', 'setCrossing', 'allianceTrade',
   'regionTransfer', 'regionTransferCancel', 'seamMove', 'bridgeExport', 'bridgeClaim']);
@@ -1049,6 +1051,7 @@ export function parseMmoAction(value: unknown): MmoAction {
     case 'barterOffer': return { t, offer: parseBarterOffer(v.offer) } as MmoAction;
     case 'barterAccept': case 'barterDecline': case 'barterCancel': if (!uuid(v.offerId)) throw new Error(`${t} requires an offer`); return { t, offerId: v.offerId } as MmoAction;
     case 'selectShield': if (!uuid(v.compoundId) || !isNonNegInt(v.seconds) || v.seconds > 7 * 24 * 3600) throw new Error('Invalid shield selection'); return { t, compoundId: v.compoundId, seconds: v.seconds } as MmoAction;
+    case 'endSetupProtection': return { t } as MmoAction;
     case 'clearShield': case 'endRecovery': if (!uuid(v.compoundId)) throw new Error(`${t} requires a compound`); return { t, compoundId: v.compoundId } as MmoAction;
     case 'settle': {
       if (!uuid(v.regionId) || !faction(v.faction)) throw new Error('Invalid settle'); needCell();

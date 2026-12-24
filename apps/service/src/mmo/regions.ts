@@ -181,6 +181,12 @@ export class RegionService {
     return (this.subs.get(regionId)?.size ?? 0) > 0;
   }
 
+  /** Apply a just-committed order on the live runner without waiting for its poll. */
+  async applyNow(regionId: string): Promise<void> {
+    const entry = this.entries.get(regionId);
+    if (entry?.runner.isRunning) await entry.runner.applyNow();
+  }
+
   /** The fence a subscriber must present on submitCommand for this region. */
   async fenceFor(regionId: string): Promise<{ workerId: string; epoch: string; tick: number } | undefined> {
     const entry = await this.entryFor(regionId, false);

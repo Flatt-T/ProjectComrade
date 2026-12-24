@@ -347,6 +347,27 @@ export class MmoGateway {
       eventSeq: result.eventSeq ?? null, tick: result.tick ?? String(fence.tick),
     };
     send(conn.ws, ack);
+    // Latency: apply the order and fan its sim effect out now, not on the next
+    // runner poll and outbox pass (each up to 250 ms).
+    void this.service.applyNow(message.regionId)
+      .then(() => this.dispatchNow())
+      .catch(error => log('mmo-apply-now-error', { error: String(error).slice(0, 200) }));
+  }
+
+  private dispatching = false;
+  private dispatchAgain = false;
+  /** An outbox pass right away; a request during a pass runs one more pass after it. */
+  private async dispatchNow(): Promise<void> {
+    if (this.dispatching) { this.dispatchAgain = true; return; }
+    this.dispatching = true;
+    try {
+      do {
+        this.dispatchAgain = false;
+        await dispatchOutbox({ workerId: this.workerId, publish: env => this.publish(env), limit: 128 });
+      } while (this.dispatchAgain);
+    } finally {
+      this.dispatching = false;
+    }
   }
 
   /**
@@ -517,9 +538,7 @@ export class MmoGateway {
   start() {
     if (this.dispatchTimer) return;
     this.dispatchTimer = setInterval(() => {
-      void dispatchOutbox({
-        workerId: this.workerId, publish: env => this.publish(env), limit: 128,
-      }).catch(error => log('mmo-dispatch-error', { error: String(error).slice(0, 200) }));
+      void this.dispatchNow().catch(error => log('mmo-dispatch-error', { error: String(error).slice(0, 200) }));
     }, DISPATCH_MS);
     this.dispatchTimer.unref?.();
     this.notifyTimer = setInterval(() => {

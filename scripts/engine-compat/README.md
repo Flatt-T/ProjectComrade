@@ -14,6 +14,7 @@ Persistent regions pin the compiled engine artifact in their content fingerprint
 
 | Candidate artifact | Reference | Result |
 | --- | --- | --- |
+| `7ffb8980f222…` (land handling: `setLand` unit spacing, contained resource fields, building room round starts and yards; settling ring; presentation) | `427316a42b53…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |
 | `a7583fb75740…` (seam combat: `seamHit` system command) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |
 | `601e8e722e8d…` (THU-2944 economy: `setEconomy`/`setCrossing`/`tradeCredits`, territory snapshot field, 2D claim outlines) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |
 | `6d3b6bd20d3c…` (THU-2943 seam bridges: `seamBridges` worldgen spec field, `seam` bridge defs; 2D camera overscan) | `d762fef75c1f…` | All three scenarios: genesis IDENTICAL and resume-from-reference-snapshot IDENTICAL |

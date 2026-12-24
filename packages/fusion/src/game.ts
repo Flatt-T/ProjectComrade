@@ -87,6 +87,9 @@ export type Command =
    *  territory economy on from this tick. A journaled system input, so a live
    *  region adopts it at one exact tick and every replay agrees. */
   | { t: 'setEconomy'; economy: EconomyTuning }
+  /** Persistent profile only: switch on unit spacing and contained resource
+   *  fields from this tick (journaled system input, adopted once per region). */
+  | { t: 'setLand'; land: LandTuning }
   /** Persistent profile only (THU-2944): grant (or revoke) another player free
    *  passage through this player's claimed territory. */
   | { t: 'setCrossing'; slot: number; to: number; on: boolean }
@@ -182,7 +185,24 @@ export interface GameSetup {
 }
 
 /** Engine-facing subset of the persistent rules profile (PW23). */
+/**
+ * Persistent land handling, adopted through one journaled `setLand` so a
+ * region's earlier history replays exactly as it ran.
+ */
+export interface LandTuning {
+  /** Ground units do not enter a cell held by another ground unit at rest. */
+  unitSpacing?: boolean;
+  /** Resource fields stop spreading; cells they spread onto are cleared. */
+  containFields?: boolean;
+  /** Radius in cells kept free of resources around each clearing. */
+  clearRadius?: number;
+  /** Clearing centres (cell indexes), fixed when the region adopts this. */
+  clearings?: number[];
+}
+
 export interface MmoTuning {
+  /** Land handling (unit spacing, contained fields); absent: off. */
+  land?: LandTuning;
   /** Structure max-HP multiplier vs unit damage (persistent bases level slower). */
   structureHpMultiplier: number;
   /** Live-unit supply cap per player; 0 disables the cap. */
@@ -264,6 +284,8 @@ export interface Entity {
   target: number;
   cooldown: number;
   repathTick: number;
+  /** Ticks spent waiting for a crowded cell (unit spacing). */
+  waitTicks?: number;
   // Harvesters
   hstate: HarvestState;
   cargo: number;
@@ -1073,6 +1095,10 @@ export class Game {
     }
     // THU-2943: a shot from across a region seam is a system input, not a player order.
     if (cmd.t === 'seamHit') { if (this.persistent) this.seamHit(cmd); return; }
+    if (cmd.t === 'setLand') {
+      if (this.persistent && this.mmo && !this.mmo.land) this.adoptLand(cmd.land);
+      return;
+    }
     if (cmd.t === 'setEconomy') {
       if (this.persistent && this.mmo) {
         this.mmo.economy = cmd.economy;
@@ -1552,6 +1578,81 @@ export class Game {
   }
 
   /** Assign each unit in a group its own destination cell around the target. */
+  /** Adopt land handling once: fix the clearings, then clear spread and crowded fields. */
+  private adoptLand(land: LandTuning) {
+    const { w } = this.map;
+    const clearings: number[] = [];
+    for (const s of this.map.starts) clearings.push(s.y * w + s.x);
+    const yards = [...this.entities.values()]
+      .filter(e => e.kind === 'structure' && e.hp > 0 && e.owner >= 0 && this.structDef(e).constructionYard)
+      .sort((a, b) => a.id - b.id);
+    for (const e of yards) clearings.push((e.cy + (e.h >> 1)) * w + e.cx + (e.w >> 1));
+    this.mmo!.land = { unitSpacing: land.unitSpacing === true, containFields: land.containFields === true,
+      clearRadius: Math.max(0, Math.min(12, Math.trunc(land.clearRadius ?? 0))), clearings };
+    const { res, resKind, resHome } = this.map;
+    if (this.mmo!.land.containFields) {
+      for (let i = 0; i < res.length; i++) {
+        if (resKind[i] && resHome[i] !== resKind[i]) { resKind[i] = 0; res[i] = 0; }
+      }
+    }
+    this.applyLandClearings(true);
+  }
+
+  /**
+   * Keep the clearings free of resources. The map's home fields are rebuilt
+   * from the world seed on restore, so this runs again there (dynamic=false
+   * leaves the saved live field cells alone and only drops their home claim).
+   */
+  applyLandClearings(dynamic: boolean) {
+    const land = this.mmo?.land;
+    if (!land?.clearings?.length || !land.clearRadius) return;
+    const { w, h, res, resKind, resHome, resCap } = this.map;
+    const r = land.clearRadius;
+    for (const c of land.clearings) {
+      const cx = c % w, cy = Math.floor(c / w);
+      for (let y = Math.max(0, cy - r); y <= Math.min(h - 1, cy + r); y++) {
+        for (let x = Math.max(0, cx - r); x <= Math.min(w - 1, cx + r); x++) {
+          if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
+          const i = y * w + x;
+          resHome[i] = 0; resCap[i] = 0;
+          if (dynamic) { resKind[i] = 0; res[i] = 0; }
+        }
+      }
+    }
+  }
+
+  /** Unit spacing: another ground unit at rest already holds this cell. */
+  private cellCrowded(cell: number, u: Entity, def: UnitDef): boolean {
+    let infantry = 0;
+    for (const e of this.entities.values()) {
+      if (e.id === u.id || e.kind !== 'unit' || e.hp <= 0 || e.carriedBy || this.isAircraft(e)) continue;
+      if (this.cellOf(e) !== cell || e.path.length) continue;
+      if (this.unitDef(e).harvester) continue; // miners crowd fields and docks freely
+      if (this.unitDef(e).kind === 'infantry' && def.kind === 'infantry') { if (++infantry >= 3) return true; continue; }
+      return true;
+    }
+    return false;
+  }
+
+  /** Unit spacing: the free neighbour cell that gets closest to the goal, or -1. */
+  private sidestep(u: Entity, def: UnitDef, cls: ReturnType<Game['moveClass']>, goal: number): number {
+    const { w, h } = this.map;
+    const here = this.cellOf(u), hx = here % w, hy = Math.floor(here / w);
+    const gx = goal % w, gy = Math.floor(goal / w);
+    let best = -1, bestD = Infinity;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const x = hx + dx, y = hy + dy;
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      const n = y * w + x;
+      if (!terrainPassable(this.pack, this.map, n, cls) || this.map.occupied[n] || !climbable(this.map, here, n, cls)) continue;
+      if (this.cellCrowded(n, u, def)) continue;
+      const d = (x - gx) * (x - gx) + (y - gy) * (y - gy);
+      if (d < bestD) { best = n; bestD = d; }
+    }
+    return best;
+  }
+
   private spreadGoals(units: Entity[], center: number): number[] {
     const taken = new Set<number>();
     return units.map(u => {
@@ -2317,6 +2418,22 @@ export class Game {
       u.path = []; u.order = 'idle';
       return;
     }
+    // Unit spacing (persistent, adopted via setLand): don't drive into a cell a
+    // unit is parked in. Stop beside a taken destination; step round anything
+    // still in the way after a short wait.
+    if (this.persistent && this.mmo?.land?.unitSpacing && cls !== 'aircraft' && !def.harvester
+      && next !== this.cellOf(u) && this.cellCrowded(next, u, def)) {
+      const goal = u.path[u.path.length - 1];
+      if (next === goal) { u.path = []; u.waitTicks = 0; return; }
+      u.waitTicks = (u.waitTicks ?? 0) + 1;
+      if (u.waitTicks >= 8) {
+        u.waitTicks = 0;
+        const side = this.sidestep(u, def, cls, goal);
+        if (side >= 0) u.path = [side, ...findPath(this.pack, this.map, cls, side, goal, {})];
+      }
+      return;
+    }
+    if (u.waitTicks) u.waitTicks = 0;
     const tx = cellCenter(next % this.map.w), ty = cellCenter(Math.floor(next / this.map.w));
     const dx = tx - u.x, dy = ty - u.y;
     const want = facingTo(dx, dy);
@@ -4016,6 +4133,7 @@ export class Game {
       if (!kind || !this.pack.resources[kind - 1].regrows) continue;
       const max = this.pack.resources[kind - 1].max;
       if (this.map.res[i] < max) this.map.res[i] = Math.min(max, this.map.res[i] + amount);
+      if (this.mmo?.land?.containFields) continue;
       if (this.rng.int(1000) < spreadChance) {
         const n = [i - 1, i + 1, i - w, i + w][this.rng.int(4)];
         if (n >= 0 && n < w * h && !this.map.resKind[n] && !this.map.occupied[n] && buildableTerrain(this.pack, this.map, n) && terrainPassable(this.pack, this.map, n, 'vehicle')) {

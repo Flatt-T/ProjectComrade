@@ -122,6 +122,8 @@ export const PERSISTENT_WORLD = [
   p('The Persistent World is one large, shared battlefield that keeps running when you log off. It is in beta. Play it at beta.projectcomrade.co.uk/world.'),
   h2('Found your settlement'),
   p('The first time you enter, choose your loadout: whose buildings you construct, and whose forces you field. Every pack in the game is on offer. Older worlds ask you to pick a faction instead. You start with a starter army and one hour of setup protection while you build.'),
+  h2('Settling protection'),
+  p('While you are settling, nobody can attack you and your own forces cannot fire. Your units and buildings show a pulsing blue ring, and your buildings a blue shield, so other commanders can see who is still settling. Protection ends after an hour online, or a day after you arrive. To fight sooner, use End protection and fight on the settling banner. This cannot be undone.'),
   h2('Build your base'),
   p('Click your MCV, then click it again (or press D) to set up your Construction Yard. If the ground is not suitable, you are told why: move the MCV to open, level ground off the roads and try again. The Next card in the sidebar always suggests one useful step, such as your first power plant or refinery.'),
   p('Click a building in the sidebar to start it. Each tab builds one structure at a time; units can queue up to nine. When a building is finished its card shows READY: click it, then click the map to place it. Right-click a card to cancel and get your credits back. If a spot is not allowed, the outline turns red and says why, such as too far from your buildings, something in the way, or uneven ground.'),
@@ -148,6 +150,8 @@ export const PERSISTENT_WORLD = [
   p('Use the players and trade panels to barter units, packed buildings and credits with other commanders. Alliances that hold land can send credits to each other. Form or join an alliance from the alliance panel.'),
   p('Turn on in-app, email or push alerts in the notifications panel. You can be told when your compound is under attack, when your shield is ending, when you have a trade offer, and when an ally calls for help. When you come back, the away report lists what happened while you were offline.'),
   h2('View and controls'),
+  p('With units selected, the cursor shows what a click will do: a red target over an enemy (click to attack), a gold diamond over resources when miners are selected (click to harvest), and a green marker over open ground (click to move). Hold Ctrl and click to force an attack on anything, even open ground.'),
+  p('Units keep their own space: they will not drive through a parked unit, and they step round one that is in the way. Resource fields no longer creep across the land, and the ground round each starting point and Construction Yard is kept clear for building.'),
   p('The controls are the same as in a Fusion match. Press F3 to switch between the 2D and 3D view. In 3D, the [ and ] keys rotate the view and backslash turns it back to north.'),
   p('In 3D you can zoom right down to ground level to watch troops march, turrets track and buildings work. Page Up and Page Down tilt the view. Select a unit and press F to follow it with the camera. Press F again, or Escape, to stop following.'),
 ].join('\n');

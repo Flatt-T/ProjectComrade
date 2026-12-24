@@ -65,6 +65,8 @@ interface UiState {
   status: string; connected: boolean; slot: number;
   supers: { id: number; name: string; frac: number; ready: boolean }[];
   recovering: boolean;
+  /** Newcomer setup protection: this player can neither attack nor be attacked. */
+  settling?: boolean;
   /** THU-2944: this player's sect doctrine and their group's claimed land (absent: economy off). */
   economy?: {
     doctrine: SectDoctrine | null;
@@ -668,6 +670,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
               selection: first ? { name: (fd?.name ?? first.type) + (first.kind === 'unit' ? RANKS[first.rank] ?? '' : ''), hp: first.hp, max: first.maxHp, count: sel.length, own: first.owner === r.session.slot, structure: first.kind === 'structure', id: first.id, packed: !!first.packedType, packable } : null,
               status: '', connected: conn.connected, slot: r.session.slot, supers,
               recovering: me.recovering === true,
+              settling: me.newcomerProtected === true,
               economy: g.mmo?.economy ? {
                 doctrine: g.mmo.economy.doctrines ? g.sectDoctrine(me.slot) : null,
                 claimCells: g.claimedCells(me.slot),
@@ -876,6 +879,15 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
   // PW12: the player's choice ends recovery early — ordinary vulnerability
   // returns at the next journal boundary. compoundId is advisory: the region
   // resolves the active recovery episode itself.
+  // Settling protection stops your own weapons too; the player can end it
+  // early to fight. Journaled world action; the flag drops at the next boundary.
+  function endSettling() {
+    if (!window.confirm('End your settling protection now? Other commanders will be able to attack you, and it cannot be turned back on.')) return;
+    connRef.current?.command({ t: 'endSetupProtection' });
+    setNotice('Ending your settling protection — your forces can fight in a moment.');
+    window.setTimeout(() => setNotice(''), 5000);
+  }
+
   function endRecovery() {
     const r = rig.current; if (!r) return;
     const own = [...r.game.entities.values()].find(e => e.owner === r.session.slot && e.hp > 0);
@@ -1035,6 +1047,10 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     if (pt.down && mode.current === 'normal' && Math.hypot(p.x - pt.sx, p.y - pt.sy) > 6) pt.dragging = true;
     r.renderer.dragBox = pt.dragging ? { x1: pt.sx, y1: pt.sy, x2: p.x, y2: p.y } : null;
     r.renderer.hover = r.renderer.pick(p.x, p.y)?.id ?? 0;
+    if (!pt.dragging && canvas.current) {
+      const want = intentAt(p.x, p.y, ev.ctrlKey || ev.metaKey);
+      if (canvas.current.style.cursor !== want) canvas.current.style.cursor = want;
+    }
   }
   function onMouseUp(ev: React.MouseEvent) {
     if (ev.button !== 0) return;
@@ -1074,6 +1090,43 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
   }
 
   const flashNotice = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(''), 4000); };
+
+  /** Say why an attack order will not land, instead of units silently holding fire. */
+  function explainAttack(target: Entity) {
+    const r = rig.current; if (!r) return;
+    const me = r.game.players[r.session.slot];
+    if (me?.newcomerProtected) {
+      flashNotice('You are still settling, so your forces cannot fire. Use "End protection and fight" to attack now.');
+    } else if (target.owner >= 0 && r.game.players[target.owner]?.newcomerProtected) {
+      flashNotice(`${r.game.players[target.owner]?.name ?? 'That commander'} is still settling (blue ring) and cannot be attacked yet.`);
+    }
+  }
+
+  /** Order cursors: red target to attack, gold to harvest, green to move. */
+  const svgCursor = (svg: string, fallback: string) =>
+    `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>${svg}</svg>`)}") 16 16, ${fallback}`;
+  const CURSORS = {
+    attack: svgCursor(`<circle cx='16' cy='16' r='9' fill='none' stroke='#000' stroke-width='4'/><circle cx='16' cy='16' r='9' fill='none' stroke='#ff4030' stroke-width='2'/><path d='M16 2v8M16 22v8M2 16h8M22 16h8' stroke='#000' stroke-width='4'/><path d='M16 2v8M16 22v8M2 16h8M22 16h8' stroke='#ff4030' stroke-width='2'/>`, 'crosshair'),
+    harvest: svgCursor(`<path d='M16 5l9 11-9 11-9-11z' fill='#f2c14e' stroke='#000' stroke-width='2'/>`, 'cell'),
+    move: svgCursor(`<path d='M16 4l5 8h-3v8h-4v-8h-3z' transform='rotate(180 16 16)' fill='#7dff7a' stroke='#000' stroke-width='1.5'/><ellipse cx='16' cy='25' rx='8' ry='3' fill='none' stroke='#7dff7a' stroke-width='2'/>`, 'default'),
+  };
+
+  /** What a left click here would do with the current selection: drives the cursor. */
+  function intentAt(x: number, y: number, ctrl: boolean): string {
+    const r = rig.current; if (!r) return 'default';
+    const { game, renderer, session } = r;
+    if (mode.current !== 'normal') return 'crosshair';
+    const units = [...renderer.selected].map(id => game.entities.get(id)).filter((e): e is Entity => !!e && e.owner === session.slot && e.kind === 'unit' && e.hp > 0);
+    const target = renderer.pick(x, y);
+    if (!units.length) return target ? 'pointer' : 'default';
+    if (ctrl) return CURSORS.attack;
+    if (target && target.owner !== session.slot && game.isEnemy(session.slot, target.owner)) return CURSORS.attack;
+    const cell = renderer.screenToCell(x, y);
+    const inMap = cell.x >= 0 && cell.y >= 0 && cell.x < game.map.w && cell.y < game.map.h;
+    if (inMap && game.map.res[cell.y * game.map.w + cell.x] > 0 && units.some(u => game.pack.units[u.type].harvester)) return CURSORS.harvest;
+    if (target && target.owner === session.slot) return 'pointer';
+    return CURSORS.move;
+  }
 
   function click(x: number, y: number, mods: { shift: boolean; ctrl: boolean; alt: boolean }) {
     const r = rig.current; if (!r) return;
@@ -1125,7 +1178,10 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
       if (diggers.length) { session.issue({ t: 'harvest', ids: diggers.map(u => u.id), x: cell.x, y: cell.y, lock: true }); mark('#f2c14e'); return; }
     }
     if (mods.ctrl && units.length) {
-      if (target && !(target.kind === 'unit' && renderer.selected.has(target.id))) session.issue({ t: 'attack', ids: units.map(u => u.id), target: target.id, force: true });
+      if (target && !(target.kind === 'unit' && renderer.selected.has(target.id))) {
+        session.issue({ t: 'attack', ids: units.map(u => u.id), target: target.id, force: true });
+        explainAttack(target);
+      }
       else session.issue({ t: 'fireAt', ids: units.map(u => u.id), x: Math.max(0, cell.x), y: Math.max(0, cell.y) });
       mark('#ff5a4a'); return;
     }
@@ -1195,7 +1251,9 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     }
     if (!units.length) { renderer.selected = target ? new Set([target.id]) : new Set(); return; }
     if (target && game.isEnemy(session.slot, target.owner)) {
-      session.issue({ t: 'attack', ids: units.map(u => u.id), target: target.id }); mark('#ff5a4a'); return;
+      session.issue({ t: 'attack', ids: units.map(u => u.id), target: target.id }); mark('#ff5a4a');
+      explainAttack(target);
+      return;
     }
     const i = cell.y * game.map.w + cell.x;
     const harvesters = units.filter(u => pack.units[u.type].harvester);
@@ -1724,6 +1782,10 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
           {ui.selection.packable && <button onClick={packBuilding}>Pack</button>}
           {ui.selection.packed && <button onClick={unpackBuilding}>Redeploy here</button>}
         </div>}
+      </div>}
+      {ui?.settling && <div className="recovery-banner settling-banner">
+        <span>Settling — you are protected for your first hour online: nobody can attack you, and your forces cannot fire. Other commanders see a blue ring round your base.</span>
+        <button onClick={endSettling}>End protection and fight</button>
       </div>}
       {ui?.recovering && <div className="recovery-banner">
         <span>Rebuilding protected — yard, power, refinery and barracks only. Your MCV redeploys at the compound; other assets must be rebuilt or recovered.</span>

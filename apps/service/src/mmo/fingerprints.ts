@@ -157,6 +157,15 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to 1e3c… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // Land handling: unit spacing, contained resource fields and building
+    // room, all behind one journaled `setLand` (off in every earlier history);
+    // order cursors and the settling ring are presentation only.
+    // Engine-compat against 427316a4…: IDENTICAL on all three.
+    artifact: '7ffb8980f22251fca756ed2717b7550787d07d95eb20f28bbe14e6e2ea4a2d3f',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to 427316a4… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

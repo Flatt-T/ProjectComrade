@@ -89,10 +89,16 @@ describeDb('territory economy (THU-2944, real PostgreSQL)', () => {
   it('adopts the economy through exactly one journaled rules event', async () => {
     await waitFor(() => !!runner.currentGame?.mmo?.economy);
     const rows = await mmoQuery<{ applied_at: Date | null }>(
-      `select applied_at from region_event where region_id = $1 and event_kind = 'rules'`, [fx.regionId]);
+      `select applied_at from region_event where region_id = $1 and event_kind = 'rules' and payload ? 'economy'`, [fx.regionId]);
     expect(rows.length).toBe(1);
-    await waitFor(async () => !!(await mmoOne(`select 1 from region_event where region_id = $1 and event_kind = 'rules' and applied_at is not null`, [fx.regionId])));
+    await waitFor(async () => !!(await mmoOne(`select 1 from region_event where region_id = $1 and event_kind = 'rules' and payload ? 'economy' and applied_at is not null`, [fx.regionId])));
     expect(runner.currentGame!.mmo!.economy!.territory!.minCells).toBe(PERSISTENT_RULES_V1.economy!.territory!.minCells);
+    // Land handling rides the same profile era: one journaled adoption, applied.
+    await waitFor(() => !!runner.currentGame?.mmo?.land);
+    expect(runner.currentGame!.mmo!.land!.unitSpacing).toBe(true);
+    expect(runner.currentGame!.mmo!.land!.containFields).toBe(true);
+    const land = await mmoQuery(`select 1 from region_event where region_id = $1 and event_kind = 'rules' and payload ? 'land'`, [fx.regionId]);
+    expect(land.length).toBe(1);
   }, 40_000);
 
   it('claims walled land, grants crossing, and trades only inside a land-holding alliance', async () => {
@@ -136,7 +142,7 @@ describeDb('territory economy (THU-2944, real PostgreSQL)', () => {
     expect(r.mmo?.economy).toBeTruthy();
     expect(r.players[s0].crossing).toContain(s1);
     await waitFor(() => r.claimedCells(s0) > 40);
-    const rows = await mmoQuery(`select 1 from region_event where region_id = $1 and event_kind = 'rules'`, [fx.regionId]);
+    const rows = await mmoQuery(`select 1 from region_event where region_id = $1 and event_kind = 'rules' and payload ? 'economy'`, [fx.regionId]);
     expect(rows.length).toBe(1);
   }, 90_000);
 });

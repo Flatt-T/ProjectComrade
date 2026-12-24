@@ -48,6 +48,10 @@ import { applyBridgeReceipt } from './bridge/store.js';
 const TICK_MS = 1000 / 15;
 const PACK_LIST = registryPacks();
 
+
+/** Land handling every region adopts once (see adoptLand). Not part of the rules profile. */
+const LAND_V1 = { unitSpacing: true, containFields: true, clearRadius: 6 } as const;
+
 export interface SimPlayerSpec {
   playerId: string; name: string; faction: string;
   /** PW09: alliance key and caretaker flag at region birth (pre-existing state). */
@@ -317,6 +321,26 @@ export class RegionRunner {
    * journaled input. Never through the genesis setup: a region without a
    * checkpoint replays from genesis, and that replay must stay as it ran.
    */
+  /**
+   * Land handling (unit spacing, contained resource fields, building room
+   * around spawns and yards) reaches every region through one journaled
+   * 'rules' event, like the economy: replays of earlier history stay as they ran.
+   */
+  private async adoptLand(): Promise<void> {
+    const g = this.game;
+    // It belongs to the economy-era profile: a profile without the economy
+    // (older or test profiles) keeps the original land handling.
+    if (!g?.mmo || g.mmo.land || !this.opts.rules.economy || this.epoch === undefined) return;
+    await mmoTransaction(async tx => {
+      await assertRegionFence(tx, { regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch! });
+      await appendRegionEvent(tx, {
+        regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch!,
+        tick: g.tick, kind: 'rules', payload: { v: 1, land: LAND_V1 },
+      });
+    });
+    this.opts.log('region-land-adopted', { regionId: this.opts.regionId, tick: g.tick });
+  }
+
   private async adoptEconomy(): Promise<void> {
     const g = this.game, economy = this.opts.rules.economy;
     if (!g?.mmo || g.mmo.economy || !economy || this.epoch === undefined) return;
@@ -560,6 +584,7 @@ export class RegionRunner {
     // terminal-receipt and manifest check before live work resumes.
     await this.rebindCompletedTransfers();
     await this.adoptEconomy();
+    await this.adoptLand();
 
     // Active regions recover missed wall time. A hibernated checkpoint re-anchors
     // after its tail: its slept time was already covered by journaled accrual.
@@ -719,6 +744,25 @@ export class RegionRunner {
       }
     } catch (error) {
       await this.fenceErrorOrFail(error, String(error));
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * A player order just committed: apply it now instead of at the next poll
+   * (up to pollMs later). If the runner is mid-tick, the apply runs as soon as
+   * that tick's work finishes. Resolves once the attempt is done.
+   */
+  async applyNow(): Promise<void> {
+    if (this.failed || !this.running) return;
+    for (let i = 0; this.busy && i < 40; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    if (this.busy || this.failed || !this.running) return;
+    this.busy = true;
+    try {
+      await this.applyUnappliedEvents();
+    } catch (error) {
+      this.opts.log('apply-now-error', { error: String(error).slice(0, 200) });
     } finally {
       this.busy = false;
     }
@@ -2200,6 +2244,17 @@ export class RegionRunner {
     }
     if (event.event_kind === 'rules') {
       // THU-2944: the region adopts the economy at the next tick boundary.
+      const land = (payload as { land?: unknown }).land;
+      if (land && typeof land === 'object') {
+        const l = land as Record<string, unknown>;
+        return {
+          v: 1, result: { rules: 'land' },
+          simEffects: [{ t: 'enqueue', slot: -1, atTick: this.game!.tick + 1, command: { t: 'setLand', land: {
+            unitSpacing: l.unitSpacing === true, containFields: l.containFields === true,
+            clearRadius: typeof l.clearRadius === 'number' ? l.clearRadius : 0,
+          } } }],
+        };
+      }
       const economy = (payload as { economy?: unknown }).economy;
       if (!economy || typeof economy !== 'object') return { v: 1, result: { rules: 'ignored' }, simEffects: [] };
       return {
