@@ -411,17 +411,27 @@ export class RegionRunner {
     let restored = false;
     let attemptedSnapshots = 0;
     this.setPhase('restoring checkpoint');
+    const rejected: Record<string, number> = {};
+    const reject = (why: string) => {
+      rejected[why] = (rejected[why] ?? 0) + 1;
+      this.startProgress.phase = `restoring checkpoint (${attemptedSnapshots} checked; rejected ${Object.entries(rejected).map(([k, n]) => `${k} ${n}`).join(', ')})`;
+    };
     for await (const snap of recoverySnapshots(this.opts.regionId)) {
       attemptedSnapshots++;
       if (this.leaseHeartbeatDue()) await this.renewAuthority();
-      const payload = this.validatedSnapshotPayload(snap);
+      this.startProgress.phase = `restoring checkpoint (${attemptedSnapshots} checked)`;
+      const why = this.snapshotRejection(snap);
+      const payload = why ? null : this.validatedSnapshotPayload(snap);
       if (!payload) {
-        this.opts.log('region-snapshot-rejected', { snapshotId: snap.snapshot_id });
+        reject(why ?? 'invalid');
+        this.opts.log('region-snapshot-rejected', { snapshotId: snap.snapshot_id, why });
+        await new Promise(resolve => setImmediate(resolve));
         continue;
       }
       try {
         this.game = restoreGame(payload.snapshot, PACK_LIST);
       } catch (error) {
+        reject('engine');
         this.opts.log('region-snapshot-rejected', { snapshotId: snap.snapshot_id, error: String(error) });
         this.game = undefined;
         continue;
@@ -509,6 +519,7 @@ export class RegionRunner {
 
     // PW24: capturable sites are placed deterministically from (pack, map, seed)
     // — identical on every runner, before any tick or accrual runs.
+    this.setPhase('placing sites');
     this.ensureRegionSites();
 
     // Checkpoint restoration may use a substantial part of the lease.
@@ -517,6 +528,7 @@ export class RegionRunner {
     // Journal a fresh wake before replay. The restored checkpoint may precede
     // multiple committed wakes; apply every interval at its own journal tick.
     const wakeStartedAt = performance.now();
+    this.setPhase('recording time away');
     if (hib) await this.journalWakeAccrual(hib);
 
     // Reproduce committed simulation effects without writing their receipts,
@@ -1026,6 +1038,20 @@ export class RegionRunner {
    * envelope shape and nothing else; engine compatibility is proven by
    * restoreGame itself. Returns null for any malformed or foreign material.
    */
+  /** Why a checkpoint would be refused, for start-up progress and logs. */
+  private snapshotRejection(snap: { payload: Buffer; payload_sha256: string }): string | null {
+    try {
+      if (createHash('sha256').update(snap.payload.toString('hex')).digest('hex') !== snap.payload_sha256) return 'checksum';
+      const payload = JSON.parse(snap.payload.toString('utf8')) as SnapshotPayload;
+      if (payload?.v !== 1 || typeof payload.snapshot !== 'string'
+        || typeof payload.seed !== 'number' || !Array.isArray(payload.bindings)) return 'format';
+      if (payload.fp && this.acceptedContent && !this.acceptedContent.has(payload.fp)) return `fingerprint ${payload.fp.slice(0, 8)}`;
+      return null;
+    } catch {
+      return 'unreadable';
+    }
+  }
+
   private validatedSnapshotPayload(snap: {
     payload: Buffer; payload_sha256: string;
   }): SnapshotPayload | null {
@@ -2048,6 +2074,7 @@ export class RegionRunner {
     }
     const remainders = this.game?.players.map(() => 0);
     for (let done = 0; done < ticks; done += CHUNK) {
+      if (!this.running) { this.startProgress.tick = done; this.startProgress.targetTick = ticks; }
       this.game?.fastForwardQuiescent(Math.min(CHUNK, ticks - done), rates, done, remainders);
       await new Promise(resolve => setImmediate(resolve));
       if (this.leaseHeartbeatDue()) await this.renewDuringAdvance();
