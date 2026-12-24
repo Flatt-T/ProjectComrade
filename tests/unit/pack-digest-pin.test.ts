@@ -79,7 +79,8 @@ describe('persistent pack digest pin', () => {
   });
 
   it('the pre-economy rules digest is exactly today\'s profile without economy', () => {
-    const { economy: _economy, ...before } = PERSISTENT_RULES_V1;
+    const before: Partial<typeof PERSISTENT_RULES_V1> = { ...PERSISTENT_RULES_V1 };
+    delete before.economy;
     expect(createHash('sha256').update(canonicalize(before)).digest('hex')).toBe(JOURNAL_ADOPTED_RULES_DIGESTS[0].digest);
   });
 
