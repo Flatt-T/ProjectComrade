@@ -1,5 +1,7 @@
 # Project COMRADE Fusion 3D implementation programme
 
+> **24 December 2026:** the per-title work orders (RES-004…023, ART-014…019, PKG-001…012) are redefined as original era styles. Read [programme/08-original-era-redefinition.md](programme/08-original-era-redefinition.md) first.
+
 **Owner:** Andrew Taylor. **Mandate:** 18 November 2026. **Programme epic:** [THU-2533](https://linear.app/thunderchild-creative/issue/THU-2533/comrade-f3d-upgrade-fusion-to-the-complete-3d-series-homage). **Inspected code:** [main 84f411478f01ed62365a2e4d1d316eb57d9e193c](https://github.com/Flatt-T/ProjectComrade/tree/84f411478f01ed62365a2e4d1d316eb57d9e193c).
 
 Upgrade Fusion to a genuine 3D, fully animated, series-wide Command & Conquer homage. Deliver complete faction buildings and units, meaningful variants and abilities, comprehensive terrains, destructible and rebuildable bridges, and gameplay that preserves faction identity and tactical character. Preserve the separately contracted Classic experience and existing persistent-world state and protections. This is a complete staged programme, not a promise that a small vertical slice satisfies the whole request.
