@@ -398,6 +398,10 @@ export class RegionRunner {
     // never stamped with a digest it did not demonstrably run).
     this.regionFingerprints = regionFingerprints(spec, this.opts.rules);
     this.packIdForDiagnosis = spec.packId;
+    this.specForDiagnosis = JSON.stringify({
+      mapId: spec.mapId, seed: spec.seed, worldgen: spec.worldgen ?? null,
+      credits: spec.credits ?? null, techLevel: spec.techLevel ?? null, worms: spec.worms ?? null,
+    });
     this.acceptedContent = acceptedContentFingerprints(spec, this.opts.rules);
     const storedFp = this.region.fingerprints as RegionFingerprints | null | undefined;
     if (storedFp?.content && !this.acceptedContent.has(storedFp.content)) {
@@ -639,10 +643,11 @@ export class RegionRunner {
   private logFingerprintDiagnosis(): void {
     const f = this.regionFingerprints;
     if (!f) return;
-    this.fingerprintDiagnosis = `pack ${this.packIdForDiagnosis} ${f.pack} rules ${f.rules} worldgen ${f.worldgen} engine ${f.engine}`;
+    this.fingerprintDiagnosis = `pack ${this.packIdForDiagnosis} ${f.pack} rules ${f.rules} worldgen ${f.worldgen} engine ${f.engine} spec ${this.specForDiagnosis}`;
     this.opts.log('region-fingerprint-components', { regionId: this.opts.regionId, ...f });
   }
   private packIdForDiagnosis = '';
+  private specForDiagnosis = '';
 
   private setPhase(phase: string): void {
     this.startProgress = { phase: this.restoreNote && phase !== 'restoring checkpoint' ? `${phase} [${this.restoreNote}]` : phase, sinceMs: Date.now() };
@@ -3319,10 +3324,20 @@ export class RegionRunner {
 
   /** Checkpoint, release the lease and stop. Safe to call twice. */
   async stop(): Promise<void> {
+    // Only a region that finished starting has a consistent state to save. A
+    // runner stopped mid-start (deploy hand-over during a long replay) holds a
+    // half-replayed sim whose journal position is still the restored
+    // checkpoint's: saving it would file a later tick under an earlier
+    // position and double-apply events on the next restore.
+    const wasRunning = this.running;
     this.running = false;
     this.stopTimers();
-    try { await this.checkpoint('stop'); } catch (error) {
-      this.opts.log('checkpoint-error', { error: String(error) });
+    if (wasRunning) {
+      try { await this.checkpoint('stop'); } catch (error) {
+        this.opts.log('checkpoint-error', { error: String(error) });
+      }
+    } else {
+      this.opts.log('region-stop-without-checkpoint', { regionId: this.opts.regionId, phase: this.startProgress.phase });
     }
     try { await releaseRegionLease(this.opts.regionId, this.opts.workerId); } catch { /* lease may already be gone */ }
   }
