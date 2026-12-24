@@ -87,6 +87,65 @@ describe('persistent WebSocket reconnect', () => {
   });
 });
 
+describe('refused subscribe retry (beta blank map)', () => {
+  it('retries a refused subscribe with backoff until a snapshot arrives, and reports permanent refusals', () => {
+    const sockets: { send: ReturnType<typeof vi.fn>; onmessage?: (e: { data: string }) => void; open(): void }[] = [];
+    class TestSocket {
+      static OPEN = 1;
+      readyState = 0;
+      onopen?: () => void;
+      onclose?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      send = vi.fn();
+      constructor() { sockets.push(this); }
+      open() { this.readyState = TestSocket.OPEN; this.onopen?.(); }
+      close() { this.readyState = 3; this.onclose?.(); }
+    }
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', TestSocket);
+    const errors: string[] = [];
+    const retries: number[] = [];
+    const conn = new MmoConnection({ onError: c => errors.push(c), onRetry: (_c, ms) => retries.push(ms) }, 'ws://beta.example.invalid/mmo');
+    try {
+      const [ws] = sockets;
+      ws.open();
+      conn.subscribe('fixture-region');
+      const subscribes = () => ws.send.mock.calls.map(c => JSON.parse(c[0])).filter(m => m.type === 'subscribe').length;
+      expect(subscribes()).toBe(1);
+      const refuse = (code: string) => ws.onmessage?.({ data: JSON.stringify({ type: 'error', code, message: 'x' }) });
+
+      refuse('LEASE_HELD');
+      vi.advanceTimersByTime(1999);
+      expect(subscribes()).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(subscribes()).toBe(2);
+      refuse('REGION_UNAVAILABLE');
+      vi.advanceTimersByTime(4000);
+      expect(subscribes()).toBe(3);
+      expect(retries).toEqual([2000, 4000]);
+      expect(errors).toEqual([]);
+
+      // A snapshot ends the retry loop; later errors are ordinary errors.
+      ws.onmessage?.({ data: JSON.stringify({ type: 'snapshot', epoch: '3', lastAppliedSeq: '9' }) });
+      refuse('INTERNAL');
+      vi.advanceTimersByTime(30_000);
+      expect(subscribes()).toBe(3);
+      expect(errors).toEqual(['INTERNAL']);
+
+      // A refusal that waiting cannot fix is surfaced, not retried.
+      conn.subscribe('fixture-region');
+      refuse('NO_REGION');
+      vi.advanceTimersByTime(30_000);
+      expect(subscribes()).toBe(4);
+      expect(errors).toEqual(['INTERNAL', 'NO_REGION']);
+    } finally {
+      conn.close();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('PW31 tick-ordered remote effects', () => {
   it('applies effects at their original tick in journal order', () => {
     const g = new Game(setup());

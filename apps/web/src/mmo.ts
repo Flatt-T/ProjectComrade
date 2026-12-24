@@ -24,7 +24,14 @@ export interface MmoHandlers {
   onObservation?(tick: number, checksum: number, epoch: string): void;
   onError?(code: string, message: string): void;
   onStatus?(connected: boolean): void;
+  /** The region could not be joined yet (starting, lease hand-over); a retry is scheduled. */
+  onRetry?(code: string, inMs: number): void;
 }
+
+/** Subscribe refusals that never clear by waiting: retrying them is pointless. */
+const PERMANENT_SUBSCRIBE_ERRORS = new Set(['NO_REGION', 'BAD_MESSAGE', 'TOO_MANY_REGIONS', 'UNAUTHENTICATED', 'GUEST_NOT_ALLOWED', 'NOT_SUBSCRIBED']);
+const RETRY_MIN_MS = 2_000;
+const RETRY_MAX_MS = 15_000;
 
 export class MmoConnection {
   private ws?: WebSocket;
@@ -37,6 +44,10 @@ export class MmoConnection {
   private lastAppliedSeq = '0';
   private slot: number | null = null;
   private closed = false;
+  /** A subscribe is outstanding and no snapshot has answered it yet. */
+  private awaitingSnapshot = false;
+  private retryMs = RETRY_MIN_MS;
+  private retryTimer?: ReturnType<typeof setTimeout>;
   private readonly url: string;
 
   constructor(handlers: MmoHandlers, url?: string) {
@@ -66,6 +77,8 @@ export class MmoConnection {
         this.handlers.onWelcome?.({ playerId: message.playerId, sessionId: message.sessionId, slot: this.slot, regionId: this.regionId });
       }
       if (message.type === 'snapshot') {
+        this.awaitingSnapshot = false;
+        this.retryMs = RETRY_MIN_MS;
         this.epoch = message.epoch;
         this.lastAppliedSeq = message.lastAppliedSeq;
         this.handlers.onSnapshot?.(message);
@@ -85,7 +98,13 @@ export class MmoConnection {
       if (message.type === 'observation') {
         this.handlers.onObservation?.(Number(message.tick), message.checksum, message.epoch);
       }
-      if (message.type === 'error') this.handlers.onError?.(message.code, message.message);
+      if (message.type === 'error') {
+        // A refused subscribe (region still starting after a deploy, lease
+        // hand-over, snapshot capture failure) used to leave the player on an
+        // empty map until they reloaded. Retry with backoff instead.
+        if (this.awaitingSnapshot && !PERMANENT_SUBSCRIBE_ERRORS.has(message.code)) this.scheduleRetry(message.code);
+        else this.handlers.onError?.(message.code, message.message);
+      }
       for (const l of this.listeners) l(message);
     };
   }
@@ -99,9 +118,21 @@ export class MmoConnection {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ protocol: MMO_PROTOCOL, ...payload }));
   }
 
+  private scheduleRetry(code: string) {
+    if (this.retryTimer || this.closed) return;
+    const inMs = this.retryMs;
+    this.retryMs = Math.min(RETRY_MAX_MS, this.retryMs * 2);
+    this.handlers.onRetry?.(code, inMs);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      if (this.awaitingSnapshot) this.resubscribe();
+    }, inMs);
+  }
+
   /** (Re)subscribe to a region; seenEpoch '0' always yields a fresh snapshot. */
   subscribe(regionId: string, fresh = false) {
     this.regionId = regionId;
+    this.awaitingSnapshot = true;
     this.send({
       type: 'subscribe', regionId,
       seenEpoch: fresh ? '0' : this.epoch,
@@ -125,7 +156,7 @@ export class MmoConnection {
   get region() { return this.regionId; }
   get mySlot() { return this.slot; }
 
-  close() { this.closed = true; this.ws?.close(); }
+  close() { this.closed = true; if (this.retryTimer) clearTimeout(this.retryTimer); this.ws?.close(); }
 }
 
 // ---------------------------------------------------------------------------
