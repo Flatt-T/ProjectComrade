@@ -51,8 +51,8 @@ describe('player knowledgebase', () => {
     }
   });
 
-  it('covers Leviathan units on the Red Alert 2 side pages', () => {
-    const ra2 = pages.filter(p => p.meta.path.startsWith('/kb/red-alert-2/')).map(p => p.body).join('\n');
+  it('covers Leviathan units on the Paradox: Second Front side pages', () => {
+    const ra2 = pages.filter(p => p.meta.path.startsWith('/kb/paradox-second-front/')).map(p => p.body).join('\n');
     for (const unit of Object.values(PACKS.leviathan.units)) {
       expect(ra2, `Leviathan unit ${unit.name}`).toContain(unit.name);
     }
@@ -87,7 +87,7 @@ describe('player knowledgebase', () => {
 
   it('resolves pack names for prerequisite copy', () => {
     const td = packById('td');
-    expect(td.units.mammoth.name).toBe('Mammoth Tank');
+    expect(td.units.mammoth.name).toBe('Bastion Tank');
   });
 
   it('describes Conquer superweapons by the action they perform', () => {

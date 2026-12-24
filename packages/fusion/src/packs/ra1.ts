@@ -1,10 +1,10 @@
-// Red Alert rule pack: the second classic brought onto the Fusion Engine.
+// Paradox: First Front rule pack (pack id 'ra1'): the second ruleset brought onto the Fusion Engine.
 //
-// Allies against Soviets, ore and gems, land, sea and air, the Chronosphere and the Iron
-// Curtain. The original engine has Red Alert compiled but no bootable battlefield yet
-// (ADR 007); this pack gives the same war a lockstep multiplayer home now, and makes every
-// Red Alert unit, structure and weapon available to fusion games as plain data.
-// Values approximate the classic from public knowledge and are tuned over time.
+// The Lantern Concord against the Iron Steppe Union, ore and gems, land, sea and air, the
+// Phase Gate and the Bulwark Field. The pack gives this war a lockstep multiplayer home and
+// makes every
+// unit, structure and weapon available to fusion games as plain data.
+// Values are tuned over time.
 import { MapFeature, MapField, MapPreset, RulePack } from '../rules.js';
 import { mirror, quad } from './mapkit.js';
 
@@ -105,7 +105,7 @@ const maps: MapPreset[] = [
   },
   {
     id: 'ra1-winter-pass', name: 'Winter Pass', width: W, height: H, maxPlayers: 2, base: 'snow', roughness: 2,
-    description: 'Snow country split by a cliff wall with one pass. Tesla coils love it.',
+    description: 'Snow country split by a cliff wall with one pass. Arc coils love it.',
     starts: [{ x: 8, y: 31 }, { x: 55, y: 32 }],
     features: [
       ...mirror2<MapFeature>([
@@ -130,9 +130,9 @@ const maps: MapPreset[] = [
 
 export const ra1Pack: RulePack = {
   id: 'ra1',
-  name: 'Red Alert Style',
+  name: 'Paradox: First Front',
   projection: 'ortho',
-  fidelityNote: 'Independent replication of Red Alert skirmish gameplay on the Fusion Engine. Values approximate the classic and are tuned over time.',
+  fidelityNote: 'Paradox: First Front, an original alternative mid-century era style on the Fusion Engine. Values are tuned over time.',
   terrains: [
     { id: 'clear', name: 'Clear', foot: true, vehicle: true, buildable: true, speed: 100, color: '#5f7f3b', color2: '#557433' },
     { id: 'road', name: 'Road', foot: true, vehicle: true, buildable: true, speed: 120, color: '#8b8a80', color2: '#7e7d73' },
@@ -207,28 +207,28 @@ export const ra1Pack: RulePack = {
     spy: { id: 'spy', name: 'Spy', kind: 'infantry', cost: 500, hp: 25, armor: 'none', speed: 14, sight: 4, prereqs: ['tent', 'dome'], factions: ['allies'], tech: 5, crushable: true, spy: true, disguise: true, shape: 'spy', role: 'support' },
     thief: { id: 'thief', name: 'Thief', kind: 'infantry', cost: 500, hp: 25, armor: 'none', speed: 14, sight: 3, prereqs: ['tent', 'dome'], factions: ['allies'], tech: 5, crushable: true, spy: true, disguise: true, shape: 'spy', role: 'support' },
     medic: { id: 'medic', name: 'Medic', kind: 'infantry', cost: 800, hp: 40, armor: 'none', speed: 13, sight: 3, prereqs: ['tent'], factions: ['allies'], tech: 4, crushable: true, shape: 'engineer', role: 'support' },
-    tanya: { id: 'tanya', name: 'Tanya', kind: 'infantry', cost: 1200, hp: 100, armor: 'none', speed: 16, sight: 5, weapon: 'colt45', prereqs: ['tent', 'atek'], factions: ['allies'], tech: 8, crushable: true, c4: 25, shape: 'infantry-elite', role: 'combat' },
+    tanya: { id: 'tanya', name: 'Vela', kind: 'infantry', cost: 1200, hp: 100, armor: 'none', speed: 16, sight: 5, weapon: 'colt45', prereqs: ['tent', 'atek'], factions: ['allies'], tech: 8, crushable: true, c4: 25, shape: 'infantry-elite', role: 'combat' },
     // ---- vehicles
     ranger: { id: 'ranger', name: 'Ranger', kind: 'vehicle', cost: 600, hp: 150, armor: 'light', speed: 52, turn: 16, sight: 6, weapon: 'm60mg', prereqs: ['weap'], factions: ['allies'], tech: 2, shape: 'humvee', role: 'scout' },
     apc: { id: 'apc', name: 'APC', kind: 'vehicle', cost: 850, hp: 200, armor: 'heavy', speed: 44, turn: 12, sight: 4, weapon: 'vulcan', prereqs: ['weap'], tech: 4, transport: 5, infantryOnly: true, crusher: true, shape: 'apc', role: 'support' },
     lighttank: { id: 'lighttank', name: 'Light Tank', kind: 'vehicle', cost: 700, hp: 300, armor: 'heavy', speed: 34, turn: 10, sight: 4, weapon: '105mm', prereqs: ['weap'], factions: ['allies'], tech: 3, crusher: true, shape: 'tank-turret', role: 'combat' },
     mediumtank: { id: 'mediumtank', name: 'Medium Tank', kind: 'vehicle', cost: 800, hp: 400, armor: 'heavy', speed: 26, turn: 8, sight: 4, weapon: '90mm', prereqs: ['weap'], factions: ['allies'], tech: 5, crusher: true, shape: 'tank-turret', role: 'combat' },
     heavytank: { id: 'heavytank', name: 'Heavy Tank', kind: 'vehicle', cost: 950, hp: 450, armor: 'heavy', speed: 22, turn: 7, sight: 4, weapon: '105mm-heavy', prereqs: ['weap'], factions: ['soviet'], tech: 5, crusher: true, shape: 'tank-turret', role: 'combat' },
-    mammoth: { id: 'mammoth', name: 'Mammoth Tank', kind: 'vehicle', cost: 1700, hp: 600, armor: 'heavy', speed: 18, turn: 5, sight: 5, weapon: '120mm', prereqs: ['weap@1', 'stek'], factions: ['soviet'], tech: 9, crusher: true, regen: 1, shape: 'mammoth-turret', role: 'combat' },
+    mammoth: { id: 'mammoth', name: 'Colossus Tank', kind: 'vehicle', cost: 1700, hp: 600, armor: 'heavy', speed: 18, turn: 5, sight: 5, weapon: '120mm', prereqs: ['weap@1', 'stek'], factions: ['soviet'], tech: 9, crusher: true, regen: 1, shape: 'mammoth-turret', role: 'combat' },
     artillery: { id: 'artillery', name: 'Artillery', kind: 'vehicle', cost: 600, hp: 75, armor: 'light', speed: 24, turn: 6, sight: 5, weapon: '8inch', prereqs: ['weap@1'], factions: ['allies'], tech: 6, shape: 'siege-turret', role: 'siege' },
-    v2: { id: 'v2', name: 'V2 Rocket Launcher', kind: 'vehicle', cost: 700, hp: 150, armor: 'light', speed: 30, turn: 8, sight: 6, weapon: 'v2rocket', prereqs: ['weap'], factions: ['soviet'], tech: 6, shape: 'launcher', role: 'siege' },
+    v2: { id: 'v2', name: 'Ballistic Rocket Launcher', kind: 'vehicle', cost: 700, hp: 150, armor: 'light', speed: 30, turn: 8, sight: 6, weapon: 'v2rocket', prereqs: ['weap'], factions: ['soviet'], tech: 6, shape: 'launcher', role: 'siege' },
     minelayer: { id: 'minelayer', name: 'Minelayer', kind: 'vehicle', cost: 800, hp: 200, armor: 'light', speed: 38, turn: 10, sight: 3, prereqs: ['weap', 'fix'], tech: 7, shape: 'minelayer', role: 'support' },
-    mgg: { id: 'mgg', name: 'Mobile Gap Generator', kind: 'vehicle', cost: 600, hp: 200, armor: 'light', speed: 32, turn: 8, sight: 4, prereqs: ['weap@1', 'gap'], factions: ['allies'], tech: 8, shape: 'mgg', role: 'support' },
+    mgg: { id: 'mgg', name: 'Mobile Shroud Generator', kind: 'vehicle', cost: 600, hp: 200, armor: 'light', speed: 32, turn: 8, sight: 4, prereqs: ['weap@1', 'gap'], factions: ['allies'], tech: 8, shape: 'mgg', role: 'support' },
     supplytruck: { id: 'supplytruck', name: 'Supply Truck', kind: 'vehicle', cost: 500, hp: 150, armor: 'light', speed: 40, turn: 12, sight: 3, prereqs: ['weap'], tech: 2, shape: 'minelayer', role: 'support' },
     harvester: { id: 'harvester', name: 'Ore Truck', kind: 'vehicle', cost: 1400, hp: 600, armor: 'heavy', speed: 22, turn: 6, sight: 3, prereqs: ['weap'], tech: 2, crusher: true, shape: 'harvester', harvester: { capacity: 28, gather: 6, unload: 3 } },
     mcv: { id: 'mcv', name: 'Mobile Construction Vehicle', kind: 'vehicle', cost: 2500, hp: 600, armor: 'heavy', speed: 18, turn: 4, sight: 3, prereqs: ['weap', 'dome'], tech: 6, deploysTo: 'fact', crusher: true, shape: 'mcv' },
     // ---- aircraft
-    longbow: { id: 'longbow', name: 'Longbow', kind: 'aircraft', cost: 1200, hp: 125, armor: 'light', speed: 58, sight: 5, weapon: 'hellfire', ammo: 6, prereqs: ['hpad|abase'], factions: ['allies'], tech: 7, altitude: 2, shape: 'apache', role: 'combat' },
-    hind: { id: 'hind', name: 'Hind', kind: 'aircraft', cost: 1200, hp: 125, armor: 'light', speed: 52, sight: 5, weapon: 'chaingun', ammo: 8, prereqs: ['hpad'], factions: ['soviet'], tech: 7, altitude: 2, shape: 'apache', role: 'combat' },
-    yak: { id: 'yak', name: 'Yak', kind: 'aircraft', cost: 800, hp: 110, armor: 'light', speed: 76, sight: 5, weapon: 'yakguns', ammo: 8, prereqs: ['afld'], factions: ['soviet'], tech: 6, altitude: 3, shape: 'jet', role: 'combat' },
-    mig: { id: 'mig', name: 'MiG', kind: 'aircraft', cost: 1200, hp: 110, armor: 'light', speed: 84, sight: 5, weapon: 'migmissiles', ammo: 2, prereqs: ['afld', 'stek'], factions: ['soviet'], tech: 8, altitude: 3, shape: 'jet', role: 'siege' },
-    badger: { id: 'badger', name: 'Badger Bomber', kind: 'aircraft', cost: 1400, hp: 150, armor: 'light', speed: 62, sight: 5, weapon: 'parabombs', ammo: 1, prereqs: ['afld|abase'], tech: 6, altitude: 3, shape: 'jet', role: 'siege' },
-    chinook: { id: 'chinook', name: 'Chinook', kind: 'aircraft', cost: 1200, hp: 90, armor: 'light', speed: 50, sight: 4, prereqs: ['hpad|abase'], tech: 7, altitude: 2, transport: 5, infantryOnly: true, shape: 'helicopter', role: 'support' },
+    longbow: { id: 'longbow', name: 'Lancer Gunship', kind: 'aircraft', cost: 1200, hp: 125, armor: 'light', speed: 58, sight: 5, weapon: 'hellfire', ammo: 6, prereqs: ['hpad|abase'], factions: ['allies'], tech: 7, altitude: 2, shape: 'apache', role: 'combat' },
+    hind: { id: 'hind', name: 'Steppe Gunship', kind: 'aircraft', cost: 1200, hp: 125, armor: 'light', speed: 52, sight: 5, weapon: 'chaingun', ammo: 8, prereqs: ['hpad'], factions: ['soviet'], tech: 7, altitude: 2, shape: 'apache', role: 'combat' },
+    yak: { id: 'yak', name: 'Strafer', kind: 'aircraft', cost: 800, hp: 110, armor: 'light', speed: 76, sight: 5, weapon: 'yakguns', ammo: 8, prereqs: ['afld'], factions: ['soviet'], tech: 6, altitude: 3, shape: 'jet', role: 'combat' },
+    mig: { id: 'mig', name: 'Interceptor Jet', kind: 'aircraft', cost: 1200, hp: 110, armor: 'light', speed: 84, sight: 5, weapon: 'migmissiles', ammo: 2, prereqs: ['afld', 'stek'], factions: ['soviet'], tech: 8, altitude: 3, shape: 'jet', role: 'siege' },
+    badger: { id: 'badger', name: 'Heavy Bomber', kind: 'aircraft', cost: 1400, hp: 150, armor: 'light', speed: 62, sight: 5, weapon: 'parabombs', ammo: 1, prereqs: ['afld|abase'], tech: 6, altitude: 3, shape: 'jet', role: 'siege' },
+    chinook: { id: 'chinook', name: 'Twin-Rotor Transport', kind: 'aircraft', cost: 1200, hp: 90, armor: 'light', speed: 50, sight: 4, prereqs: ['hpad|abase'], tech: 7, altitude: 2, transport: 5, infantryOnly: true, shape: 'helicopter', role: 'support' },
     // ---- naval
     transport: { id: 'transport', name: 'Transport', kind: 'naval', cost: 700, hp: 400, armor: 'heavy', speed: 32, turn: 6, sight: 4, prereqs: ['syrd|spen'], tech: 3, transport: 5, shape: 'hovercraft', role: 'support' },
     destroyer: { id: 'destroyer', name: 'Destroyer', kind: 'naval', cost: 1000, hp: 400, armor: 'heavy', speed: 30, turn: 5, sight: 6, weapon: '2inch', prereqs: ['syrd'], factions: ['allies'], tech: 5, shape: 'ship-destroyer', role: 'combat' },
@@ -241,49 +241,49 @@ export const ra1Pack: RulePack = {
     apwr: { id: 'apwr', name: 'Advanced Power Plant', cost: 500, hp: 600, armor: 'building', w: 3, h: 2, power: 200, sight: 3, prereqs: ['powr', 'fact@1'], tech: 4, queue: 'structure', shape: 'advpower' },
     proc: { id: 'proc', name: 'Ore Refinery', cost: 2000, hp: 900, armor: 'building', w: 3, h: 3, power: -30, sight: 4, prereqs: ['powr'], tech: 1, queue: 'structure', storage: 1000, refinery: { dockX: 1, dockY: 3, freeUnit: 'harvester' }, shape: 'refinery' },
     silo: { id: 'silo', name: 'Ore Silo', cost: 150, hp: 300, armor: 'building', w: 2, h: 1, power: -10, sight: 2, prereqs: ['proc'], tech: 2, queue: 'structure', storage: 6000, shape: 'silo' },
-    tent: { id: 'tent', name: 'Allied Barracks', cost: 400, hp: 400, armor: 'building', w: 2, h: 2, power: -20, sight: 3, prereqs: ['powr'], factions: ['allies'], tech: 1, queue: 'structure', produces: 'infantry', shape: 'barracks' },
-    barr: { id: 'barr', name: 'Soviet Barracks', cost: 400, hp: 400, armor: 'building', w: 2, h: 2, power: -20, sight: 3, prereqs: ['powr'], factions: ['soviet'], tech: 1, queue: 'structure', produces: 'infantry', shape: 'barracks' },
+    tent: { id: 'tent', name: 'Lantern Barracks', cost: 400, hp: 400, armor: 'building', w: 2, h: 2, power: -20, sight: 3, prereqs: ['powr'], factions: ['allies'], tech: 1, queue: 'structure', produces: 'infantry', shape: 'barracks' },
+    barr: { id: 'barr', name: 'Steppe Barracks', cost: 400, hp: 400, armor: 'building', w: 2, h: 2, power: -20, sight: 3, prereqs: ['powr'], factions: ['soviet'], tech: 1, queue: 'structure', produces: 'infantry', shape: 'barracks' },
     weap: { id: 'weap', name: 'War Factory', cost: 2000, hp: 800, armor: 'building', w: 3, h: 3, power: -30, sight: 3, prereqs: ['proc'], tech: 2, queue: 'structure', produces: 'vehicle', upgrades: 1, upgradeCost: 1000, shape: 'heavyfactory' },
     dome: { id: 'dome', name: 'Radar Dome', cost: 1000, hp: 500, armor: 'building', w: 2, h: 2, power: -40, sight: 10, prereqs: ['proc'], tech: 4, queue: 'structure', radar: true, shape: 'radar' },
     fix: { id: 'fix', name: 'Service Depot', cost: 1200, hp: 800, armor: 'building', w: 3, h: 3, power: -30, sight: 3, prereqs: ['weap'], tech: 5, queue: 'structure', repairPad: true, shape: 'repairpad' },
     hpad: { id: 'hpad', name: 'Helipad', cost: 1500, hp: 400, armor: 'building', w: 2, h: 2, power: -10, sight: 3, prereqs: ['dome'], tech: 7, queue: 'structure', produces: 'aircraft', airfield: true, shape: 'helipad' },
     afld: { id: 'afld', name: 'Airfield', cost: 600, hp: 600, armor: 'building', w: 3, h: 2, power: -30, sight: 4, prereqs: ['dome'], factions: ['soviet'], tech: 6, queue: 'structure', produces: 'aircraft', airfield: true, shape: 'airstrip',
-      // The Badger run: the airfield calls in a squad over the target.
+      // The bomber run: the airfield calls in a squad over the target.
       superweapon: { id: 'paratroopers', name: 'Paratroopers', kind: 'paradrop', charge: 4500, damage: 0, radius: 0, delay: 60, units: ['conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'flamethrower', 'flamethrower'] } },
-    abase: { id: 'abase', name: 'Allied Airbase', cost: 600, hp: 600, armor: 'building', w: 3, h: 2, power: -30, sight: 4, prereqs: ['dome'], factions: ['allies'], tech: 6, queue: 'structure', produces: 'aircraft', airfield: true, shape: 'airstrip',
-      // The Allied answer to the Badger run: a transport flight over the target.
+    abase: { id: 'abase', name: 'Lantern Airbase', cost: 600, hp: 600, armor: 'building', w: 3, h: 2, power: -30, sight: 4, prereqs: ['dome'], factions: ['allies'], tech: 6, queue: 'structure', produces: 'aircraft', airfield: true, shape: 'airstrip',
+      // The Concord answer to the bomber run: a transport flight over the target.
       superweapon: { id: 'alliedparas', name: 'Paratroopers', kind: 'paradrop', charge: 4500, damage: 0, radius: 0, delay: 60, units: ['rifleinf', 'rifleinf', 'rifleinf', 'rifleinf', 'rifleinf', 'rifleinf', 'rifleinf', 'rifleinf', 'rocketsoldier', 'rocketsoldier', 'rocketsoldier'] } },
-    gps: { id: 'gps', name: 'GPS Satellite Uplink', cost: 2500, hp: 600, armor: 'building', w: 2, h: 2, power: -100, sight: 10, prereqs: ['atek@1'], factions: ['allies'], tech: 10, queue: 'structure', needsPower: true, shape: 'satellite',
-      superweapon: { id: 'gpssweep', name: 'GPS Sweep', kind: 'reveal', charge: 2700, damage: 0, radius: 4608, delay: 15, duration: 900 } },
-    wthr: { id: 'wthr', name: 'Weather Control Device', cost: 3500, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['atek@1'], factions: ['allies'], tech: 10, queue: 'structure', needsPower: true, shape: 'weather',
+    gps: { id: 'gps', name: 'Satellite Uplink', cost: 2500, hp: 600, armor: 'building', w: 2, h: 2, power: -100, sight: 10, prereqs: ['atek@1'], factions: ['allies'], tech: 10, queue: 'structure', needsPower: true, shape: 'satellite',
+      superweapon: { id: 'gpssweep', name: 'Orbital Sweep', kind: 'reveal', charge: 2700, damage: 0, radius: 4608, delay: 15, duration: 900 } },
+    wthr: { id: 'wthr', name: 'Storm Engine', cost: 3500, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['atek@1'], factions: ['allies'], tech: 10, queue: 'structure', needsPower: true, shape: 'weather',
       superweapon: { id: 'storm', name: 'Lightning Storm', kind: 'storm', charge: 5400, damage: 260, radius: 1152, delay: 90, strikes: 24, duration: 225, boltRadius: 384 } },
-    tstorm: { id: 'tstorm', name: 'Tesla Storm Array', cost: 3000, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['stek@1'], factions: ['soviet'], tech: 10, queue: 'structure', needsPower: true, shape: 'teslaarray',
+    tstorm: { id: 'tstorm', name: 'Arc Storm Array', cost: 3000, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['stek@1'], factions: ['soviet'], tech: 10, queue: 'structure', needsPower: true, shape: 'teslaarray',
       // The coils reach past the base: a rolling electrical storm over the target.
-      superweapon: { id: 'teslastorm', name: 'Tesla Storm', kind: 'storm', charge: 5400, damage: 260, radius: 1152, delay: 60, strikes: 24, duration: 180, boltRadius: 384 } },
+      superweapon: { id: 'teslastorm', name: 'Arc Storm', kind: 'storm', charge: 5400, damage: 260, radius: 1152, delay: 60, strikes: 24, duration: 180, boltRadius: 384 } },
     syrd: { id: 'syrd', name: 'Naval Shipyard', cost: 650, hp: 800, armor: 'building', w: 3, h: 3, power: -20, sight: 4, prereqs: ['proc'], factions: ['allies'], tech: 3, queue: 'structure', produces: 'naval', onWater: true, shape: 'shipyard' },
     spen: { id: 'spen', name: 'Submarine Pen', cost: 650, hp: 800, armor: 'building', w: 3, h: 3, power: -20, sight: 4, prereqs: ['proc'], factions: ['soviet'], tech: 3, queue: 'structure', produces: 'naval', onWater: true, shape: 'shipyard' },
-    atek: { id: 'atek', name: 'Allied Tech Center', cost: 1500, hp: 500, armor: 'building', w: 2, h: 2, power: -100, sight: 6, prereqs: ['dome', 'weap'], factions: ['allies'], tech: 8, queue: 'structure', upgrades: 1, upgradeCost: 1200, shape: 'lab' },
-    stek: { id: 'stek', name: 'Soviet Tech Center', cost: 1500, hp: 500, armor: 'building', w: 3, h: 2, power: -100, sight: 6, prereqs: ['dome', 'weap'], factions: ['soviet'], tech: 8, queue: 'structure', upgrades: 1, upgradeCost: 1200, shape: 'lab' },
-    pdox: { id: 'pdox', name: 'Chronosphere', cost: 2800, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['atek@1'], factions: ['allies'], tech: 10, queue: 'structure', needsPower: true, shape: 'chronosphere',
-      superweapon: { id: 'chronoshift', name: 'Chronoshift', kind: 'chrono', charge: 4500, damage: 0, radius: 384, delay: 30, duration: 450 } },
-    iron: { id: 'iron', name: 'Iron Curtain', cost: 2800, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['stek@1'], factions: ['soviet'], tech: 10, queue: 'structure', needsPower: true, shape: 'curtain',
-      superweapon: { id: 'ironcurtain', name: 'Iron Curtain', kind: 'curtain', charge: 4500, damage: 0, radius: 256, delay: 15, duration: 300 } },
+    atek: { id: 'atek', name: 'Lantern Tech Center', cost: 1500, hp: 500, armor: 'building', w: 2, h: 2, power: -100, sight: 6, prereqs: ['dome', 'weap'], factions: ['allies'], tech: 8, queue: 'structure', upgrades: 1, upgradeCost: 1200, shape: 'lab' },
+    stek: { id: 'stek', name: 'Steppe Tech Center', cost: 1500, hp: 500, armor: 'building', w: 3, h: 2, power: -100, sight: 6, prereqs: ['dome', 'weap'], factions: ['soviet'], tech: 8, queue: 'structure', upgrades: 1, upgradeCost: 1200, shape: 'lab' },
+    pdox: { id: 'pdox', name: 'Phase Gate', cost: 2800, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['atek@1'], factions: ['allies'], tech: 10, queue: 'structure', needsPower: true, shape: 'chronosphere',
+      superweapon: { id: 'chronoshift', name: 'Phase Shift', kind: 'chrono', charge: 4500, damage: 0, radius: 384, delay: 30, duration: 450 } },
+    iron: { id: 'iron', name: 'Bulwark Field Projector', cost: 2800, hp: 800, armor: 'building', w: 3, h: 3, power: -200, sight: 5, prereqs: ['stek@1'], factions: ['soviet'], tech: 10, queue: 'structure', needsPower: true, shape: 'curtain',
+      superweapon: { id: 'ironcurtain', name: 'Bulwark Field', kind: 'curtain', charge: 4500, damage: 0, radius: 256, delay: 15, duration: 300 } },
     mslo: { id: 'mslo', name: 'Missile Silo', cost: 2500, hp: 600, armor: 'building', w: 3, h: 3, power: -150, sight: 5, prereqs: ['stek@1'], factions: ['soviet'], tech: 10, queue: 'structure', needsPower: true, shape: 'missilesilo',
       superweapon: { id: 'nukestrike', name: 'Nuclear Missile', kind: 'missile', charge: 6300, damage: 1500, radius: 1024, delay: 90 } },
-    gap: { id: 'gap', name: 'Gap Generator', cost: 500, hp: 400, armor: 'building', w: 1, h: 2, power: -60, sight: 3, prereqs: ['atek'], factions: ['allies'], tech: 8, queue: 'structure', gap: 7, needsPower: true, shape: 'gap' },
+    gap: { id: 'gap', name: 'Shroud Generator', cost: 500, hp: 400, armor: 'building', w: 1, h: 2, power: -60, sight: 3, prereqs: ['atek'], factions: ['allies'], tech: 8, queue: 'structure', gap: 7, needsPower: true, shape: 'gap' },
     pbox: { id: 'pbox', name: 'Pillbox', cost: 400, hp: 400, armor: 'building', w: 1, h: 1, power: 0, sight: 5, prereqs: ['tent|barr'], tech: 2, queue: 'defense', weapon: 'pillboxgun', shape: 'turret' },
     hbox: { id: 'hbox', name: 'Camo Pillbox', cost: 600, hp: 600, armor: 'building', w: 1, h: 1, power: 0, sight: 5, prereqs: ['tent', 'dome', 'fact@1'], factions: ['allies'], tech: 5, queue: 'defense', weapon: 'pillboxgun', shape: 'turret' },
     gun: { id: 'gun', name: 'Turret', cost: 600, hp: 400, armor: 'building', w: 1, h: 1, power: -20, sight: 6, prereqs: ['proc'], tech: 4, queue: 'defense', weapon: 'turretgun', shape: 'turret' },
     agun: { id: 'agun', name: 'AA Gun', cost: 600, hp: 400, armor: 'building', w: 1, h: 2, power: -40, sight: 8, prereqs: ['dome'], factions: ['allies'], tech: 5, queue: 'defense', weapon: 'aagun', needsPower: true, shape: 'aagun' },
     sam: { id: 'sam', name: 'SAM Site', cost: 750, hp: 400, armor: 'building', w: 2, h: 1, power: -20, sight: 8, prereqs: ['dome'], factions: ['soviet'], tech: 5, queue: 'defense', weapon: 'samsite', needsPower: true, shape: 'samsite' },
     ftur: { id: 'ftur', name: 'Flame Tower', cost: 600, hp: 400, armor: 'building', w: 1, h: 1, power: -20, sight: 5, prereqs: ['barr'], factions: ['soviet'], tech: 4, queue: 'defense', weapon: 'flametower', shape: 'flametower' },
-    tsla: { id: 'tsla', name: 'Tesla Coil', cost: 1500, hp: 400, armor: 'building', w: 1, h: 2, power: -150, sight: 7, prereqs: ['barr', 'dome', 'fact@1'], factions: ['soviet'], tech: 8, queue: 'defense', weapon: 'teslacoil', needsPower: true, shape: 'teslacoil' },
+    tsla: { id: 'tsla', name: 'Arc Coil', cost: 1500, hp: 400, armor: 'building', w: 1, h: 2, power: -150, sight: 7, prereqs: ['barr', 'dome', 'fact@1'], factions: ['soviet'], tech: 8, queue: 'defense', weapon: 'teslacoil', needsPower: true, shape: 'teslacoil' },
     sbag: { id: 'sbag', name: 'Sandbag Wall', cost: 50, hp: 200, armor: 'wood', w: 1, h: 1, power: 0, sight: 0, prereqs: [], tech: 1, queue: 'defense', wall: true, shape: 'wall' },
     brik: { id: 'brik', name: 'Concrete Wall', cost: 100, hp: 600, armor: 'building', w: 1, h: 1, power: 0, sight: 0, prereqs: ['tent|barr'], tech: 4, queue: 'defense', wall: true, shape: 'wall' },
   },
   factions: [
-    { id: 'allies', name: 'Allies', side: 'allies', color: '#2f6fd0', accent: '#a6c8ff', blurb: 'Allied Nations. Rangers, Tanya, the Chronosphere and a real navy.', startUnits: ['mcv', 'rifleinf', 'rifleinf', 'rifleinf', 'ranger'] },
-    { id: 'soviet', name: 'Soviets', side: 'soviet', color: '#c2281f', accent: '#ffa497', blurb: 'Soviet Union. Heavy tanks, Tesla coils, the Iron Curtain and the bomb.', startUnits: ['mcv', 'conscript', 'conscript', 'conscript', 'dog'] },
+    { id: 'allies', name: 'Lantern Concord', side: 'allies', color: '#2f6fd0', accent: '#a6c8ff', blurb: 'Phase-shift and precision. Rangers, Vela, the Phase Gate and a real navy.', startUnits: ['mcv', 'rifleinf', 'rifleinf', 'rifleinf', 'ranger'] },
+    { id: 'soviet', name: 'Iron Steppe Union', side: 'soviet', color: '#c2281f', accent: '#ffa497', blurb: 'Brute armour and electric weapons. Heavy tanks, arc coils, the Bulwark Field and the bomb.', startUnits: ['mcv', 'conscript', 'conscript', 'conscript', 'dog'] },
   ],
   maps,
   startCredits: { low: 3000, standard: 6000, high: 12000 },
@@ -296,5 +296,5 @@ export const ra1Pack: RulePack = {
     // Ore regrows on mined-out cells and creeps into neighbours.
     regrowth: { everyTicks: 150, amount: 1, spreadChance: 8 },
   },
-  // Red Alert has no unit ranks, so veterancy is deliberately omitted.
+  // Paradox: First Front has no unit ranks, so veterancy is deliberately omitted.
 };

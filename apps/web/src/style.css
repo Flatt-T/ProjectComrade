@@ -180,3 +180,4 @@ body.touch-battle{overflow:hidden;overscroll-behavior:none}
 .mashup-pick .mashup-slots small{font:10px/1.6 monospace;color:#819471}
 .mashup-pick .map-early{margin:10px 0 0}
 .player .pfaction{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.factions button .faction-emblem-slot{display:block;color:var(--house,#d5bc68);line-height:0;margin-bottom:6px}.kb-emblem{color:var(--house,#d5bc68);vertical-align:middle;margin-right:8px}

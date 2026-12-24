@@ -54,6 +54,23 @@ function jsonLd(page: RenderedPage): string {
   return `<script type="application/ld+json">${JSON.stringify(graphs.length === 1 ? graphs[0] : graphs)}</script>`;
 }
 
+/** A moved guide page: points browsers and crawlers at the page's new path. */
+export function renderRedirect(toPath: string): string {
+  const url = canonicalUrl(toPath);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta http-equiv="refresh" content="0; url=${esc(toPath)}">
+<link rel="canonical" href="${esc(url)}">
+<title>Moved · Project Comrade Guide</title>
+</head>
+<body><p>This page has moved to <a href="${esc(toPath)}">${esc(url)}</a>.</p></body>
+</html>
+`;
+}
+
 export function renderDocument(page: RenderedPage): string {
   const url = canonicalUrl(page.meta.path);
   const title = `${page.meta.title} · Project Comrade Guide`;
@@ -97,7 +114,7 @@ export function renderDocument(page: RenderedPage): string {
   <main class="kb-shell">
     <header>
       <a href="/" class="brand"><b class="mark">C</b>
-        <div><strong>PROJECT COMRADE</strong><small>BROWSER RTS CLASSICS · TIBERIAN DAWN · RED ALERT · DUNE · RED ALERT 2</small></div>
+        <div><strong>PROJECT COMRADE</strong><small>BROWSER RTS · CLASSIC ENGINES · ORIGINAL FUSION ERAS</small></div>
       </a>
       <nav class="site-nav" aria-label="Site">
         <a href="/">War room</a>

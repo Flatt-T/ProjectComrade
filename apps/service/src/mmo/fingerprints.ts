@@ -147,6 +147,16 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to fa7d… (≡ b8d6…) from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // Original era presentation (THU-2644/THU-2662): the td, ra1, ra2 and dune
+    // packs, the universal world's choices from them and the mashup side labels
+    // take original Dawnline, Paradox and Sandreach names. Ids and every rule
+    // are unchanged (PRESENTATION_EQUIVALENT_PACK_DIGESTS). Engine-compat
+    // against 1e3c…: IDENTICAL on all three.
+    artifact: '427316a42b53fcad09233c75006b69d9a0270a71ea6f804979876dab472c8535',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to 1e3c… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {
@@ -178,12 +188,42 @@ export const PRESENTATION_EQUIVALENT_PACK_DIGESTS: Readonly<Record<string, reado
   'mashup-world': [{
     digest: '82e561a4319e68f1fb86d451a9648c22cf09bc76262f6746acc8191e390939c8',
     evidence: 'pre-Starfront (693aae9): differs from acef062 only in 177 `name` fields of the composed conquer units',
+  }, {
+    digest: '2c39ff830c9af5ec9a531b7ceecd1dce61600dce34013faa17f323c8d15e6316',
+    evidence: 'original era rename (THU-2644): differs from beta 7cf1f33 only in presentation; presentation-free digest identical (tests/unit/pack-presentation.test.ts)',
   }],
+  td: [{ digest: 'bbdb9847e330885e33f9e6e4fd45a29fd57414d1bcda4e7d89e56803917fc046', evidence: 'original era rename (THU-2644): differs from beta 7cf1f33 only in presentation; presentation-free digest identical (tests/unit/pack-presentation.test.ts)' }],
+  ra1: [{ digest: 'c5e9fa29b8a632ae44f2f43a3ead52b2713c0be9bb021c2cd97f2da9013eb170', evidence: 'original era rename (THU-2644): differs from beta 7cf1f33 only in presentation; presentation-free digest identical (tests/unit/pack-presentation.test.ts)' }],
+  ra2: [{ digest: '8a8e4fa085fd0e628d0e3d07d33597754a7f58cf1d50a328ad0ac3cbf8273d5d', evidence: 'original era rename (THU-2644): differs from beta 7cf1f33 only in presentation; presentation-free digest identical (tests/unit/pack-presentation.test.ts)' }],
+  dune: [{ digest: 'f9ab52639fbee0ea81f9279b88a39eeb37c641edd55550b57c94bddd80cbae7e', evidence: 'original era rename (THU-2644): differs from beta 7cf1f33 only in presentation; presentation-free digest identical (tests/unit/pack-presentation.test.ts)' }],
   conquer: [{
     digest: '406855051ebdcdfbad499e37ba99861eab04e302d9c51a2f7339598a5d65f303',
     evidence: 'pre-Starfront (693aae9): differs from acef062 only in player-facing `name` fields',
   }],
 };
+
+/**
+ * Display text the simulation never reads: names, blurbs, map descriptions and
+ * the credit line. `packRulesDigest` hashes a pack with these keys removed at
+ * every depth, so the evidence test can prove an equivalence entry above
+ * differs only in presentation.
+ */
+export const PRESENTATION_KEYS: ReadonlySet<string> = new Set(['name', 'blurb', 'description', 'fidelityNote']);
+
+function withoutPresentation(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(withoutPresentation);
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .filter(([k]) => !PRESENTATION_KEYS.has(k))
+    .map(([k, v]) => [k, withoutPresentation(v)]));
+}
+
+/** sha256 of a pack's canonical content without its presentation keys. */
+export function packRulesDigest(packId: string): string {
+  const pack = packById(packId);
+  if (!pack) throw new Error(`fingerprint: unknown pack ${packId}`);
+  return sha256(canonicalize(withoutPresentation(pack)));
+}
 
 // Pack definitions only change across deploys; cache the digest per process.
 const packDigestCache = new Map<string, string>();

@@ -3,7 +3,7 @@
 // A Gold commander does not choose a game style. They choose a battlefield, and then, slot by
 // slot, whose buildings (with their upgrade progression), soldiers, vehicles, aircraft and
 // ships they want to field. Every commander in the room chooses for themselves, so one match
-// can be Dune buildings with Nod soldiers and Starfront walkers on one side and Red Alert 2
+// can be Sandreach buildings with Ashen Covenant soldiers and Starfront walkers on one side and Paradox
 // on the other.
 //
 // Nothing in here is authored per pack. The catalogue of choices is derived from the
@@ -62,7 +62,7 @@ export interface MashupChoice {
   packName: string;
   /** The factions of that pack this set belongs to; the first one is the one composed with. */
   factionIds: string[];
-  /** 'Nod', 'Allies', 'House Harkonnen' — or the pack's own name when every faction shares the set. */
+  /** 'Ashen Covenant', 'Lantern Concord', 'Grael' — or the pack's own name when every faction shares the set. */
   label: string;
   /** What is in it, shortest first: the three cheapest names, for the lobby. */
   blurb: string;
@@ -128,7 +128,7 @@ function choicesFor(pack: RulePack, slot: MashupSlot): MashupChoice[] {
   return groups.map(group => {
     const sides = new Set(group.factions.map(f => f.side));
     const label = whole ? pack.name
-      : group.factions.length > 1 && sides.size === 1 ? titleCase(group.factions[0].side)
+      : group.factions.length > 1 && sides.size === 1 ? sideLabel(group.factions[0].side)
         : group.factions.map(f => f.name).join(' / ');
     return {
       key: whole ? pack.id : `${pack.id}:${group.factions[0].id}`,
@@ -143,6 +143,19 @@ function choicesFor(pack: RulePack, slot: MashupSlot): MashupChoice[] {
 }
 
 const titleCase = (s: string) => s.slice(0, 1).toUpperCase() + s.slice(1);
+
+/**
+ * Display names for sides that group several factions. Side ids are internal
+ * (they are matched by rules and saved in loadouts), so only the label changes.
+ */
+export const SIDE_LABEL: Record<string, string> = {
+  allies: 'Lantern Concord', soviets: 'Iron Steppe Union', soviet: 'Iron Steppe Union',
+  gdi: 'Meridian Accord', nod: 'Ashen Covenant',
+  atreides: 'House Valdris', harkonnen: 'House Grael', ordos: 'House Sylk',
+};
+
+/** A side's display name: the original label where one exists, else the id in title case. */
+export const sideLabel = (side: string) => SIDE_LABEL[side] ?? titleCase(side);
 
 /** Does this battlefield hold water a ship could sail on? */
 export function mapHasWater(pack: RulePack, preset: MapPreset): boolean {

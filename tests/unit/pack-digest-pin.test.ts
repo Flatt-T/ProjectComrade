@@ -14,12 +14,12 @@ import { PERSISTENT_RULES_V1 } from '../../packages/contracts/src/index';
 import type { RegionSimSpec } from '../../apps/service/src/mmo/runner';
 
 const PINNED: Record<string, string> = {
-  'mashup-world': '2c39ff830c9af5ec9a531b7ceecd1dce61600dce34013faa17f323c8d15e6316',
+  'mashup-world': '2a984fd2f459d6a4ec9d76002cf1098310cc4f24647596ceca430b2d82aa8f67',
   conquer: '22af62bbd622c0eb10748ed3ba4bd738c62a62f6fe4e85cd5e4194d1c628a054',
-  td: 'bbdb9847e330885e33f9e6e4fd45a29fd57414d1bcda4e7d89e56803917fc046',
-  ra1: 'c5e9fa29b8a632ae44f2f43a3ead52b2713c0be9bb021c2cd97f2da9013eb170',
-  ra2: '8a8e4fa085fd0e628d0e3d07d33597754a7f58cf1d50a328ad0ac3cbf8273d5d',
-  dune: 'f9ab52639fbee0ea81f9279b88a39eeb37c641edd55550b57c94bddd80cbae7e',
+  td: 'b66603d7f70c6ce8a5c3518926f7611f217c10d94c4d3aeb40036145ec2b2913',
+  ra1: 'fb8eba9a44808466234055ae66c856312249d80cab65f23221b1472ca3e308b2',
+  ra2: 'a72bda314b1f1f134d580e2e09c714acf9dec78dc3113a3a68799f0994e5fb4d',
+  dune: '52e7efe8b23d169610b7fbf475dece017eb62c7afcf713e0c87662e9e1ce84de',
 };
 
 describe('persistent pack digest pin', () => {
@@ -37,11 +37,11 @@ describe('persistent pack digest pin', () => {
     expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, legacy).content)).toBe(true);
     // Anything else is still refused.
     expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, 'f'.repeat(64)).content)).toBe(false);
-    expect(accepted.size).toBe(2);
+    expect(accepted.size).toBe(3); // today's, pre-Starfront and pre-original-era
   });
 
   it('packs with no recorded equivalents accept only their own fingerprint', () => {
-    const spec: RegionSimSpec = { packId: 'td', mapId: 'td-tiberium-gardens', seed: 42, players: [] };
+    const spec: RegionSimSpec = { packId: 'leviathan', mapId: 'leviathan-isles', seed: 42, players: [] };
     expect([...acceptedContentFingerprints(spec, PERSISTENT_RULES_V1)])
       .toEqual([regionFingerprints(spec, PERSISTENT_RULES_V1).content]);
   });

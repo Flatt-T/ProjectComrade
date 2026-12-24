@@ -88,7 +88,7 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
   const mode = useRef<Mode>('normal');
   const placing = useRef<string | null>(null);
   const superId = useRef<number>(0);
-  /** Chronosphere: the first click picks what to move, the second where to. */
+  /** Phase Gate (chrono power): the first click picks what to move, the second where to. */
   const superFrom = useRef<{ x: number; y: number } | null>(null);
   const tabs = useMemo(() => tabsFor(pack), [pack]);
   /** Last place our forces took damage, for Space (jump to alert). */
@@ -872,7 +872,7 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
         <p><b>H</b> home · <b>Space</b> last alert · <b>Esc</b> cancel · <b>F1</b> this card · <b>F2</b> tech tree · <b>F3</b> 2D/3D view · <b>[</b> <b>]</b> rotate 3D · <b>M</b> mute</p>
         <p><b>Click a selected MCV</b> to deploy · <b>Wheel</b> zoom · <b>Arrows / screen edge</b> scroll</p>
         <p><b>Engineer</b> on a building: capture (enemy) or repair (own) · <b>Spy</b>: infiltrate · <b>Damaged vehicle</b> on a repair pad: repair · <b>Aircraft</b> on an airfield: rearm · <b>Units</b> on your transport: board (<b>D</b> unloads)</p>
-        <p><b>D</b> also digs in G.I.s, sets up Desolators and starts Thumpers · <b>Chronosphere</b>: pick the area, then the destination</p>
+        <p><b>D</b> also digs in Riflemen, sets up Blight Troopers and starts Lure Infantry · <b>Phase Gate</b>: pick the area, then the destination</p>
       </div>}
       {ui && (ui.over || ui.defeated) && <div className="fusion-over">
         <p className="eyebrow">{style.name.toUpperCase()}</p>
@@ -917,7 +917,7 @@ export default function FusionBattle({ launch, mapName, conn, onExit }: { launch
             {count > 0 && <span className="count">[{count}]</span>}
           </button>;
         })}
-        {ui && !ui.options[tab]?.length && <p className="fusion-empty">{tab === 'structure' || tab === 'defense' ? 'Deploy your MCV to build.' : tab === 'starport' ? 'Build a Starport to order from CHOAM.' : 'Build the right factory to unlock.'}</p>}
+        {ui && !ui.options[tab]?.length && <p className="fusion-empty">{tab === 'structure' || tab === 'defense' ? 'Deploy your MCV to build.' : tab === 'starport' ? 'Build a Starport to order from the Guild.' : 'Build the right factory to unlock.'}</p>}
       </div>
       {ui?.supers.map(sp => <button key={sp.id} className={`fusion-super ${sp.ready ? 'ready' : ''}`} disabled={!sp.ready}
         onClick={() => { superId.current = sp.id; setMode('super'); }}>

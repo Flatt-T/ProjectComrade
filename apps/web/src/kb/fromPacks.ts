@@ -23,7 +23,7 @@ const KIND_ORDER = ['infantry', 'vehicle', 'aircraft', 'naval'];
 
 export interface SideFilter {
   packId: string;
-  /** Pack faction id (gdi, soviet, atreides, america…). */
+  /** Pack faction id (internal: gdi, soviet, atreides, america…). */
   factionId?: string;
   /** Shared side id for country packs (allies, soviets). */
   side?: string;
@@ -90,7 +90,7 @@ export function matchesSide(pack: RulePack, def: { factions?: string[] }, filter
   return def.factions.some(id => countryIds.includes(id));
 }
 
-/** Country-only items (Sniper, Tesla Tank) — not the shared side arsenal. */
+/** Nation-only items (Sniper, Arc Tank) — not the shared side arsenal. */
 export function matchesCountryOnly(def: { factions?: string[] }, countryId: string, side: string): boolean {
   return !!def.factions?.includes(countryId) && !def.factions.includes(side);
 }
@@ -112,13 +112,7 @@ function article(name: string): string {
 }
 
 function belonging(displayName: string): string {
-  if (displayName === 'Allies') return 'an Allied';
-  if (displayName === 'Soviets') return 'a Soviet';
-  if (displayName === 'GDI') return 'a GDI';
-  if (displayName === 'Nod') return 'a Nod';
-  if (displayName === 'Atreides') return 'an Atreides';
-  if (displayName === 'Ordos') return 'an Ordos';
-  return `a ${displayName}`;
+  return `${article(displayName)} ${displayName}`;
 }
 
 export function describeUnit(pack: RulePack, unit: UnitDef, displayName: string): string {
@@ -138,7 +132,7 @@ export function describeUnit(pack: RulePack, unit: UnitDef, displayName: string)
   }
   if (unit.engineer) bits.push('It captures an enemy building or repairs one of yours, and is used up.');
   if (unit.spy) bits.push('It infiltrates an enemy building.');
-  if (unit.starport) bits.push('You buy it from the Starport at a changing CHOAM price.');
+  if (unit.starport) bits.push('You buy it from the Starport at a changing Guild price.');
   if (unit.deploysTo) bits.push(`It deploys into a ${structureName(pack, unit.deploysTo)}.`);
   if (unit.transport) {
     bits.push(unit.infantryOnly
@@ -334,7 +328,7 @@ export function creditsHtml(pack: RulePack): string {
 export function countrySectionsHtml(pack: RulePack, side: string): string {
   const countries = countriesOnSide(pack, side);
   if (countries.length <= 1) return '';
-  const parts: string[] = ['<h2>Countries</h2>'];
+  const parts: string[] = ['<h2>Nations</h2>'];
   for (const country of countries) {
     parts.push(`<h3>${esc(country.name)}</h3>`);
     parts.push(`<p>${esc(country.blurb)}</p>`);

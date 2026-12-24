@@ -158,7 +158,7 @@ try {
     await page.getByRole('button', { name: /CREATE A NEW GAME/ }).click();
     await page.getByRole('button', { name: /START OPERATION/ }).waitFor();
     await setSelect(page, 'Game style', style);
-    await page.waitForFunction(style => document.querySelector('.room-head .eyebrow')?.textContent.includes(style === 'ra2' ? 'RED ALERT 2' : 'DUNE'), style);
+    await page.waitForFunction(style => document.querySelector('.room-head .eyebrow')?.textContent.includes(style === 'ra2' ? 'PARADOX: SECOND FRONT' : 'SANDREACH'), style);
     await page.getByRole('button', { name: /START OPERATION/ }).click();
     await fusionDeploy(page);
     await page.locator('.fusion-item').first().waitFor({ timeout: 10000 }); // Deploying unlocks the build sidebar.
@@ -225,9 +225,9 @@ try {
   await setSelect(host, 'Visibility', 'invite');
   await waitForRoom(r => r.options.visibility === 'invite', 'Room did not become invite-only');
   await setSelect(host, 'Game style', 'dune2k');
-  await waitForRoom(r => r.options.style === 'dune2k', 'Room did not select the Dune-style game');
+  await waitForRoom(r => r.options.style === 'dune2k', 'Room did not select the Sandreach game');
   await setSelect(host, 'Battlefield', 'four-sietches');
-  await waitForRoom(r => r.options.map === 'four-sietches', 'Room did not select Four Sietches');
+  await waitForRoom(r => r.options.map === 'four-sietches', 'Room did not select Four Hollows');
   await setSelect(host, 'AI opponents', '0');
   await waitForRoom(r => r.options.settings.ai === 0, 'Room did not remove AI opponents');
   await setSelect(host, 'Human players', '4');

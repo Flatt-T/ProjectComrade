@@ -133,7 +133,7 @@ function Shell() {
   return <main className={`battle-shell${warRoom ? '' : ' site'}`}>
     <header>
       <Link to="/" className="brand"><b className="mark">C</b>
-        <div><strong>PROJECT COMRADE</strong><small>BROWSER RTS CLASSICS · TIBERIAN DAWN · RED ALERT · DUNE · RED ALERT 2</small></div>
+        <div><strong>PROJECT COMRADE</strong><small>BROWSER RTS · CLASSIC ENGINES · ORIGINAL FUSION ERAS</small></div>
       </Link>
       {warRoom && <span className="badge">WAR ROOM</span>}
       <nav className="site-nav">
@@ -164,7 +164,7 @@ function Shell() {
 
     <footer>
       <span>VANILLA CONQUER · COMRADE FUSION ENGINE</span>
-      <span>Classic C&amp;C runs the original GPL engine with freeware artwork. The Fusion Engine styles — Tiberian Dawn, Red Alert, Dune and Red Alert 2 — are independent gameplay replications with original procedural art.</span>
+      <span>Classic C&amp;C runs the original GPL engine with freeware artwork. The Fusion Engine styles — Dawnline, Paradox, Sandreach, Starfront and more — are original era styles with original procedural art.</span>
       <a href="/content/td/manifest.json">Content credits ↗</a> <a href="/content/audio/manifest.json">Sound credits ↗</a>
       <a href="/engines/source.txt">Engine licence ↗</a>
       <a href="/kb">Game guide</a>

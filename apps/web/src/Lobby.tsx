@@ -18,6 +18,7 @@ import { api } from './api';
 import { useAuth } from './auth';
 import { Link, replaceLocation } from './router';
 import { Allowances, TierBadge } from './ui';
+import { emblemFor, emblemSvg } from './emblems';
 
 interface LobbyMap { id: string; name: string; description: string; maxPlayers: number; detail: string }
 
@@ -56,6 +57,14 @@ function houseLoadout(map: string, seat: number): Loadout {
 }
 
 const MASHUP_SEAT_COLORS = ['#2f6fd0', '#c2281f', '#3c9b44', '#d5bc68'];
+
+/** The faction's original emblem as inline SVG, for Fusion styles that have one. */
+function factionEmblem(style: GameStyle, faction: string): string | undefined {
+  const info = styleInfo(style);
+  const side = info.pack ? PACKS[info.pack]?.factions.find(f => f.id === faction)?.side : undefined;
+  const emblem = emblemFor(info.pack, side);
+  return emblem && emblemSvg(emblem, 26);
+}
 
 function factionColor(style: GameStyle, faction: string, seat = 0): string | undefined {
   if (style === MASHUP_STYLE) return MASHUP_SEAT_COLORS[seat % MASHUP_SEAT_COLORS.length];
@@ -317,7 +326,7 @@ export default function Lobby({ conn, onLaunch }: { conn: RoomConnection; onLaun
               <span className="eyebrow">YOUR SIDE</span>
               <div className={`factions n${style.factions.length}`}>
                 {style.factions.map(f => <button key={f.id} className={me?.faction === f.id ? 'selected' : ''} style={{ ['--house' as string]: factionColor(room.options.style, f.id) ?? (f.id === 'nod' ? '#ce745f' : '#d5bc68') }}
-                  onClick={() => conn.send({ type: 'faction', faction: f.id })}><b>{f.name.toUpperCase()}</b><span>{f.full}</span><small>{f.blurb}</small></button>)}
+                  onClick={() => conn.send({ type: 'faction', faction: f.id })}>{(() => { const svg = factionEmblem(room.options.style, f.id); return svg ? <i className="faction-emblem-slot" dangerouslySetInnerHTML={{ __html: svg }} /> : null; })()}<b>{f.name.toUpperCase()}</b><span>{f.full}</span><small>{f.blurb}</small></button>)}
               </div>
             </div>}
 
@@ -393,10 +402,10 @@ export default function Lobby({ conn, onLaunch }: { conn: RoomConnection; onLaun
             ? 'Every side fields a comparable army of its own make. The poorer the force, the cruder the machine — tougher and quicker to build, slower to fire and shorter-ranged.'
             : 'Each side fights with what it actually has: improvised armour, technicals, drones and very unequal budgets.'}</small>
         </label>}
-        {hasWorms && <label>Sandworm activity · {worms === 0 ? 'Off' : `${worms}%`}
-          <input type="range" min={0} max={WORMS_MAX} step={25} disabled={!isHost} value={worms} aria-label="Sandworm activity"
+        {hasWorms && <label>Sand wyrm activity · {worms === 0 ? 'Off' : `${worms}%`}
+          <input type="range" min={0} max={WORMS_MAX} step={25} disabled={!isHost} value={worms} aria-label="Sand wyrm activity"
             onChange={e => configureSettings({ worms: Number(e.target.value) })} />
-          <small>{worms === 0 ? 'No sandworms this match.' : worms < 100 ? 'Fewer worms, and longer between attacks.' : worms > 100 ? 'More worms, and less time under the sand.' : 'Classic worm frequency.'}</small>
+          <small>{worms === 0 ? 'No sand wyrms this match.' : worms < 100 ? 'Fewer wyrms, and longer between attacks.' : worms > 100 ? 'More wyrms, and less time under the sand.' : 'Standard wyrm frequency.'}</small>
         </label>}
         {fusion && <label>Resource renewal · {renewal === 0 ? 'Off' : `${renewal}%`}
           <input type="range" min={0} max={RENEWAL_MAX} step={5} disabled={!isHost} value={renewal} aria-label="Resource renewal"

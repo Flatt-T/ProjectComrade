@@ -1,5 +1,5 @@
-// Dune-style rule pack: an independent replication of Dune 2000's gameplay.
-// Values approximate the classic game from public knowledge and are labelled for tuning.
+// Sandreach rule pack (pack id 'dune'): an original desert-war era style.
+// Values are labelled for tuning.
 import { MapFeature, MapField, MapPreset, RulePack } from '../rules.js';
 import { mirror, quad } from './mapkit.js';
 
@@ -8,8 +8,8 @@ const mirror2 = <T extends MapFeature | MapField>(items: T[]) => mirror(items, W
 
 const maps: MapPreset[] = [
   {
-    id: 'arrakis-basin', name: 'Arrakis Basin', width: W, height: H, maxPlayers: 2, base: 'sand', roughness: 2,
-    description: 'Two rock plateaus across an open spice basin. Watch the deep sand.',
+    id: 'arrakis-basin', name: 'Ochre Basin', width: W, height: H, maxPlayers: 2, base: 'sand', roughness: 2,
+    description: 'Two rock plateaus across an open ochre basin. Watch the deep sand.',
     starts: [{ x: 10, y: 10 }, { x: 52, y: 52 }],
     features: mirror2<MapFeature>([
       { terrain: 'rock', shape: 'circle', x: 11, y: 11, r: 9 },
@@ -28,8 +28,8 @@ const maps: MapPreset[] = [
     ]),
   },
   {
-    id: 'shield-wall', name: 'Shield Wall', width: W, height: H, maxPlayers: 2, base: 'sand', roughness: 2,
-    description: 'A cliff wall splits the desert. One pass in the middle, rich spice on both flanks.',
+    id: 'shield-wall', name: 'Great Scarp', width: W, height: H, maxPlayers: 2, base: 'sand', roughness: 2,
+    description: 'A cliff wall splits the desert. One pass in the middle, rich ochre on both flanks.',
     starts: [{ x: 8, y: 31 }, { x: 54, y: 31 }],
     features: [
       ...mirror2<MapFeature>([
@@ -51,8 +51,8 @@ const maps: MapPreset[] = [
     ],
   },
   {
-    id: 'four-sietches', name: 'Four Sietches', width: 96, height: 96, maxPlayers: 4, base: 'sand', roughness: 2,
-    description: 'Four rock sietches around a great central spice sea. Free-for-all on a large map.',
+    id: 'four-sietches', name: 'Four Hollows', width: 96, height: 96, maxPlayers: 4, base: 'sand', roughness: 2,
+    description: 'Four rock hollows around a great central ochre sea. Free-for-all on a large map.',
     starts: [{ x: 13, y: 13 }, { x: 82, y: 82 }, { x: 82, y: 13 }, { x: 13, y: 82 }],
     features: quad<MapFeature>([
       { terrain: 'rock', shape: 'circle', x: 14, y: 14, r: 11 },
@@ -73,7 +73,7 @@ const maps: MapPreset[] = [
   },
   {
     id: 'deep-desert', name: 'Deep Desert', width: 96, height: 96, maxPlayers: 4, base: 'sand', roughness: 2,
-    description: 'Open dunes with four isolated plateaus and a wormy middle. Long harvester runs: Carryalls pay.',
+    description: 'Open dunes with four isolated plateaus and a wormy middle. Long harvester runs: Skylifters pay.',
     starts: [{ x: 13, y: 48 }, { x: 82, y: 47 }, { x: 48, y: 13 }, { x: 47, y: 82 }],
     features: [
       ...[[13, 48], [82, 47], [48, 13], [47, 82]].map(([x, y]) => ({ terrain: 'rock', shape: 'circle', x, y, r: 10 }) as MapFeature),
@@ -95,8 +95,8 @@ const maps: MapPreset[] = [
     ],
   },
   {
-    id: 'carthag-pass', name: 'Carthag Pass', width: 80, height: 64, maxPlayers: 2, base: 'sand', roughness: 2,
-    description: 'A long cliff wall with two passes. Rich spice on your side, richer in the middle.',
+    id: 'carthag-pass', name: 'Kaldra Pass', width: 80, height: 64, maxPlayers: 2, base: 'sand', roughness: 2,
+    description: 'A long cliff wall with two passes. Rich ochre on your side, richer in the middle.',
     starts: [{ x: 10, y: 32 }, { x: 69, y: 31 }],
     features: [
       ...mirror<MapFeature>([
@@ -122,9 +122,9 @@ const maps: MapPreset[] = [
 
 export const dunePack: RulePack = {
   id: 'dune',
-  name: 'Dune Style',
+  name: 'Sandreach',
   projection: 'ortho',
-  fidelityNote: 'Independent replication of Dune 2000 gameplay. Values approximate the classic and are tuned over time.',
+  fidelityNote: 'Sandreach: an original desert-war era style on the Fusion Engine. Values are tuned over time.',
   terrains: [
     { id: 'sand', name: 'Sand', foot: true, vehicle: true, buildable: false, speed: 100, sand: true, color: '#c99d5f', color2: '#bb8d50' },
     { id: 'dunes', name: 'Dunes', foot: true, vehicle: true, buildable: false, speed: 70, sand: true, color: '#d8af6e', color2: '#c39652' },
@@ -133,7 +133,7 @@ export const dunePack: RulePack = {
     { id: 'cliff', name: 'Cliff', foot: false, vehicle: false, buildable: false, speed: 100, color: '#3d3127', color2: '#30271e' },
   ],
   resources: [
-    { id: 'spice', name: 'Spice', value: 7, max: 40, regrowEvery: 450, color: '#e07a2e', color2: '#c4561c' },
+    { id: 'spice', name: 'Ochre', value: 7, max: 40, regrowEvery: 450, color: '#e07a2e', color2: '#c4561c' },
   ],
   armors: ['none', 'light', 'medium', 'heavy', 'building'],
   warheads: {
@@ -171,74 +171,74 @@ export const dunePack: RulePack = {
     lightinf: { id: 'lightinf', name: 'Light Infantry', kind: 'infantry', cost: 50, hp: 60, armor: 'none', speed: 14, sight: 3, weapon: 'rifle', prereqs: ['barracks'], tech: 1, crushable: true, shape: 'infantry', role: 'combat' },
     trooper: { id: 'trooper', name: 'Trooper', kind: 'infantry', cost: 90, hp: 70, armor: 'none', speed: 12, sight: 3, weapon: 'rocket', prereqs: ['barracks'], tech: 2, crushable: true, shape: 'infantry-rocket', role: 'antiair' },
     engineer: { id: 'engineer', name: 'Engineer', kind: 'infantry', cost: 400, hp: 60, armor: 'none', speed: 12, sight: 3, prereqs: ['barracks@1'], tech: 3, crushable: true, engineer: true, noClone: true, shape: 'engineer', role: 'support' },
-    thumper: { id: 'thumper', name: 'Thumper Infantry', kind: 'infantry', cost: 200, hp: 60, armor: 'none', speed: 12, sight: 3, prereqs: ['barracks', 'outpost'], factions: ['atreides'], tech: 3, crushable: true, lure: true, shape: 'thumper', role: 'support' },
+    thumper: { id: 'thumper', name: 'Lure Infantry', kind: 'infantry', cost: 200, hp: 60, armor: 'none', speed: 12, sight: 3, prereqs: ['barracks', 'outpost'], factions: ['atreides'], tech: 3, crushable: true, lure: true, shape: 'thumper', role: 'support' },
     grenadier: { id: 'grenadier', name: 'Grenadier', kind: 'infantry', cost: 160, hp: 70, armor: 'none', speed: 13, sight: 4, weapon: 'grenade', prereqs: ['barracks@1'], factions: ['atreides'], tech: 4, crushable: true, shape: 'infantry-elite', role: 'combat' },
-    sardaukar: { id: 'sardaukar', name: 'Sardaukar', kind: 'infantry', cost: 220, hp: 160, armor: 'none', speed: 13, sight: 4, weapon: 'sardaukargun', prereqs: ['barracks@1', 'palace'], factions: ['harkonnen'], tech: 8, crushable: true, shape: 'infantry-elite', role: 'combat' },
-    // Palace powers only: Fremen answer the Atreides call, the Saboteur leaves the Ordos palace.
-    fremen: { id: 'fremen', name: 'Fremen', kind: 'infantry', cost: 200, hp: 110, armor: 'none', speed: 18, sight: 5, weapon: 'fremenrifle', prereqs: ['palace'], factions: ['atreides'], tech: 99, crushable: true, shape: 'infantry-elite', role: 'combat', regen: 2, disguise: true },
+    sardaukar: { id: 'sardaukar', name: 'Grael Praetorian', kind: 'infantry', cost: 220, hp: 160, armor: 'none', speed: 13, sight: 4, weapon: 'sardaukargun', prereqs: ['barracks@1', 'palace'], factions: ['harkonnen'], tech: 8, crushable: true, shape: 'infantry-elite', role: 'combat' },
+    // Palace powers only: nomads answer the Valdris call, the Saboteur leaves the Sylk palace.
+    fremen: { id: 'fremen', name: 'Sand Nomad', kind: 'infantry', cost: 200, hp: 110, armor: 'none', speed: 18, sight: 5, weapon: 'fremenrifle', prereqs: ['palace'], factions: ['atreides'], tech: 99, crushable: true, shape: 'infantry-elite', role: 'combat', regen: 2, disguise: true },
     saboteur: { id: 'saboteur', name: 'Saboteur', kind: 'infantry', cost: 400, hp: 90, armor: 'none', speed: 20, sight: 4, prereqs: ['palace'], factions: ['ordos'], tech: 99, crushable: true, c4: 15, expendable: true, disguise: true, shape: 'saboteur', role: 'support' },
-    // Called up by the Fremen war party, never built: a worm with riders on its back.
-    wormrider: { id: 'wormrider', name: 'Worm Rider', kind: 'vehicle', cost: 900, hp: 900, armor: 'heavy', speed: 34, turn: 10, sight: 5, weapon: 'wormmaw', prereqs: ['palace'], factions: ['atreides'], tech: 99, crusher: true, regen: 2, shape: 'wormrider', role: 'combat' },
+    // Called up by the nomad war party, never built: a wyrm with riders on its back.
+    wormrider: { id: 'wormrider', name: 'Wyrm Rider', kind: 'vehicle', cost: 900, hp: 900, armor: 'heavy', speed: 34, turn: 10, sight: 5, weapon: 'wormmaw', prereqs: ['palace'], factions: ['atreides'], tech: 99, crusher: true, regen: 2, shape: 'wormrider', role: 'combat' },
     trike: { id: 'trike', name: 'Trike', kind: 'vehicle', cost: 300, hp: 160, armor: 'light', speed: 48, turn: 16, sight: 5, weapon: 'trikegun', prereqs: ['lightfactory'], factions: ['atreides', 'harkonnen'], tech: 2, starport: true, shape: 'trike', role: 'scout' },
     raider: { id: 'raider', name: 'Raider Trike', kind: 'vehicle', cost: 300, hp: 150, armor: 'light', speed: 54, turn: 18, sight: 5, weapon: 'trikegun', prereqs: ['lightfactory'], factions: ['ordos'], tech: 2, shape: 'trike', role: 'scout' },
     stealthraider: { id: 'stealthraider', name: 'Stealth Raider', kind: 'vehicle', cost: 400, hp: 150, armor: 'light', speed: 54, turn: 18, sight: 5, weapon: 'trikegun', prereqs: ['lightfactory@1', 'ix'], factions: ['ordos'], tech: 6, disguise: true, shape: 'trike', role: 'scout' },
     quad: { id: 'quad', name: 'Quad', kind: 'vehicle', cost: 400, hp: 200, armor: 'light', speed: 38, turn: 14, sight: 5, weapon: 'quadrockets', prereqs: ['lightfactory@1'], tech: 3, starport: true, shape: 'quad', role: 'antiair' },
-    // Each house fields its own Combat Tank: Atreides balanced, Harkonnen heavier, Ordos faster.
+    // Each house fields its own Combat Tank: Valdris balanced, Grael heavier, Sylk faster.
     combattank: { id: 'combattank', name: 'Combat Tank', kind: 'vehicle', cost: 700, hp: 380, armor: 'medium', speed: 26, turn: 8, sight: 4, weapon: 'tankcannon', prereqs: ['heavyfactory'], factions: ['atreides'], tech: 3, crusher: true, starport: true, shape: 'tank-turret', role: 'combat' },
-    'combattank-h': { id: 'combattank-h', name: 'Harkonnen Combat Tank', kind: 'vehicle', cost: 750, hp: 440, armor: 'medium', speed: 22, turn: 7, sight: 4, weapon: 'tankcannon-h', prereqs: ['heavyfactory'], factions: ['harkonnen'], tech: 3, crusher: true, shape: 'tank-turret', role: 'combat' },
-    'combattank-o': { id: 'combattank-o', name: 'Ordos Combat Tank', kind: 'vehicle', cost: 700, hp: 330, armor: 'medium', speed: 31, turn: 10, sight: 5, weapon: 'tankcannon', prereqs: ['heavyfactory'], factions: ['ordos'], tech: 3, crusher: true, shape: 'tank-turret', role: 'combat' },
+    'combattank-h': { id: 'combattank-h', name: 'Grael Combat Tank', kind: 'vehicle', cost: 750, hp: 440, armor: 'medium', speed: 22, turn: 7, sight: 4, weapon: 'tankcannon-h', prereqs: ['heavyfactory'], factions: ['harkonnen'], tech: 3, crusher: true, shape: 'tank-turret', role: 'combat' },
+    'combattank-o': { id: 'combattank-o', name: 'Sylk Combat Tank', kind: 'vehicle', cost: 700, hp: 330, armor: 'medium', speed: 31, turn: 10, sight: 5, weapon: 'tankcannon', prereqs: ['heavyfactory'], factions: ['ordos'], tech: 3, crusher: true, shape: 'tank-turret', role: 'combat' },
     siegetank: { id: 'siegetank', name: 'Siege Tank', kind: 'vehicle', cost: 850, hp: 340, armor: 'medium', speed: 18, turn: 6, sight: 5, weapon: 'siegecannon', prereqs: ['heavyfactory@1', 'outpost'], tech: 5, crusher: true, starport: true, shape: 'siege-turret', role: 'siege' },
     missiletank: { id: 'missiletank', name: 'Missile Tank', kind: 'vehicle', cost: 900, hp: 260, armor: 'medium', speed: 22, turn: 8, sight: 6, weapon: 'missiles', prereqs: ['heavyfactory@1', 'ix'], tech: 6, starport: true, shape: 'launcher', role: 'siege' },
-    sonictank: { id: 'sonictank', name: 'Sonic Tank', kind: 'vehicle', cost: 1000, hp: 340, armor: 'medium', speed: 20, turn: 6, sight: 5, weapon: 'sonicwave', prereqs: ['heavyfactory', 'ix'], factions: ['atreides'], tech: 7, crusher: true, shape: 'sonic', role: 'combat' },
-    devastator: { id: 'devastator', name: 'Devastator', kind: 'vehicle', cost: 1050, hp: 750, armor: 'heavy', speed: 12, turn: 4, sight: 4, weapon: 'plasma', prereqs: ['heavyfactory', 'ix'], factions: ['harkonnen'], tech: 7, crusher: true, deathWeapon: 'devastatorblast', shape: 'devastator', role: 'combat' },
-    deviator: { id: 'deviator', name: 'Deviator', kind: 'vehicle', cost: 1000, hp: 280, armor: 'medium', speed: 22, turn: 8, sight: 5, weapon: 'deviatorgas', prereqs: ['heavyfactory', 'ix'], factions: ['ordos'], tech: 7, shape: 'launcher', role: 'support' },
+    sonictank: { id: 'sonictank', name: 'Resonance Tank', kind: 'vehicle', cost: 1000, hp: 340, armor: 'medium', speed: 20, turn: 6, sight: 5, weapon: 'sonicwave', prereqs: ['heavyfactory', 'ix'], factions: ['atreides'], tech: 7, crusher: true, shape: 'sonic', role: 'combat' },
+    devastator: { id: 'devastator', name: 'Ravager', kind: 'vehicle', cost: 1050, hp: 750, armor: 'heavy', speed: 12, turn: 4, sight: 4, weapon: 'plasma', prereqs: ['heavyfactory', 'ix'], factions: ['harkonnen'], tech: 7, crusher: true, deathWeapon: 'devastatorblast', shape: 'devastator', role: 'combat' },
+    deviator: { id: 'deviator', name: 'Subverter', kind: 'vehicle', cost: 1000, hp: 280, armor: 'medium', speed: 22, turn: 8, sight: 5, weapon: 'deviatorgas', prereqs: ['heavyfactory', 'ix'], factions: ['ordos'], tech: 7, shape: 'launcher', role: 'support' },
     harvester: { id: 'harvester', name: 'Harvester', kind: 'vehicle', cost: 1000, hp: 650, armor: 'heavy', speed: 16, turn: 6, sight: 3, prereqs: ['heavyfactory'], tech: 2, crusher: true, starport: true, shape: 'harvester', harvester: { capacity: 100, gather: 2, unload: 1 } },
     heavyharvester: { id: 'heavyharvester', name: 'Heavy Harvester', kind: 'vehicle', cost: 1600, hp: 950, armor: 'heavy', speed: 14, turn: 5, sight: 4, prereqs: ['heavyfactory@2'], tech: 7, crusher: true, starport: true, shape: 'harvester', harvester: { capacity: 160, gather: 2, unload: 1 } },
     mcv: { id: 'mcv', name: 'MCV', kind: 'vehicle', cost: 2000, hp: 800, armor: 'heavy', speed: 14, turn: 4, sight: 3, prereqs: ['heavyfactory'], tech: 3, deploysTo: 'conyard', crusher: true, starport: true, shape: 'mcv' },
-    carryall: { id: 'carryall', name: 'Carryall', kind: 'aircraft', cost: 800, hp: 400, armor: 'light', speed: 40, sight: 4, prereqs: ['hitech'], tech: 5, carrier: true, altitude: 2, starport: true, shape: 'carryall', role: 'support' },
-    heavycarryall: { id: 'heavycarryall', name: 'Heavy Carryall', kind: 'aircraft', cost: 1100, hp: 650, armor: 'heavy', speed: 52, sight: 5, prereqs: ['hitech@1'], tech: 7, carrier: true, altitude: 2, starport: true, shape: 'carryall', role: 'support' },
+    carryall: { id: 'carryall', name: 'Skylifter', kind: 'aircraft', cost: 800, hp: 400, armor: 'light', speed: 40, sight: 4, prereqs: ['hitech'], tech: 5, carrier: true, altitude: 2, starport: true, shape: 'carryall', role: 'support' },
+    heavycarryall: { id: 'heavycarryall', name: 'Heavy Skylifter', kind: 'aircraft', cost: 1100, hp: 650, armor: 'heavy', speed: 52, sight: 5, prereqs: ['hitech@1'], tech: 7, carrier: true, altitude: 2, starport: true, shape: 'carryall', role: 'support' },
     // The gunship every house can field once the Hi-Tech Factory is fully improved.
-    assaultthopter: { id: 'assaultthopter', name: 'Assault Ornithopter', kind: 'aircraft', cost: 950, hp: 220, armor: 'light', speed: 64, sight: 6, weapon: 'heavyorniguns', ammo: 4, prereqs: ['hitech@2'], tech: 8, altitude: 2, shape: 'ornithopter', role: 'combat' },
-    ornithopter: { id: 'ornithopter', name: 'Ornithopter', kind: 'aircraft', cost: 600, hp: 120, armor: 'light', speed: 70, sight: 5, weapon: 'orniguns', ammo: 3, prereqs: ['hitech@1'], factions: ['atreides', 'ordos'], tech: 7, altitude: 2, shape: 'ornithopter', role: 'combat' },
+    assaultthopter: { id: 'assaultthopter', name: 'Assault Flapwing', kind: 'aircraft', cost: 950, hp: 220, armor: 'light', speed: 64, sight: 6, weapon: 'heavyorniguns', ammo: 4, prereqs: ['hitech@2'], tech: 8, altitude: 2, shape: 'ornithopter', role: 'combat' },
+    ornithopter: { id: 'ornithopter', name: 'Flapwing', kind: 'aircraft', cost: 600, hp: 120, armor: 'light', speed: 70, sight: 5, weapon: 'orniguns', ammo: 3, prereqs: ['hitech@1'], factions: ['atreides', 'ordos'], tech: 7, altitude: 2, shape: 'ornithopter', role: 'combat' },
   },
   structures: {
     conyard: { id: 'conyard', name: 'Construction Yard', cost: 2000, hp: 1600, armor: 'building', w: 3, h: 3, power: 20, sight: 5, prereqs: [], tech: 99, queue: 'structure', constructionYard: true, upgrades: 3, upgradeCost: 1000, shape: 'conyard' },
     concrete: { id: 'concrete', name: 'Concrete Slab', cost: 20, hp: 1, armor: 'building', w: 2, h: 2, power: 0, sight: 0, prereqs: [], tech: 1, queue: 'structure', floor: true, shape: 'concrete' },
-    windtrap: { id: 'windtrap', name: 'Windtrap', cost: 300, hp: 700, armor: 'building', w: 2, h: 2, power: 100, sight: 3, prereqs: [], tech: 1, queue: 'structure', shape: 'windtrap' },
-    windtrap2: { id: 'windtrap2', name: 'Advanced Windtrap', cost: 600, hp: 800, armor: 'building', w: 2, h: 2, power: 200, sight: 3, prereqs: ['windtrap', 'conyard@1'], tech: 3, queue: 'structure', shape: 'advpower' },
-    refinery: { id: 'refinery', name: 'Spice Refinery', cost: 1500, hp: 1000, armor: 'building', w: 3, h: 2, power: -30, sight: 4, prereqs: ['windtrap'], tech: 1, queue: 'structure', storage: 2000, refinery: { dockX: 1, dockY: 2, freeUnit: 'harvester' }, shape: 'refinery' },
+    windtrap: { id: 'windtrap', name: 'Moisture Tower', cost: 300, hp: 700, armor: 'building', w: 2, h: 2, power: 100, sight: 3, prereqs: [], tech: 1, queue: 'structure', shape: 'windtrap' },
+    windtrap2: { id: 'windtrap2', name: 'Advanced Moisture Tower', cost: 600, hp: 800, armor: 'building', w: 2, h: 2, power: 200, sight: 3, prereqs: ['windtrap', 'conyard@1'], tech: 3, queue: 'structure', shape: 'advpower' },
+    refinery: { id: 'refinery', name: 'Ochre Refinery', cost: 1500, hp: 1000, armor: 'building', w: 3, h: 2, power: -30, sight: 4, prereqs: ['windtrap'], tech: 1, queue: 'structure', storage: 2000, refinery: { dockX: 1, dockY: 2, freeUnit: 'harvester' }, shape: 'refinery' },
     barracks: { id: 'barracks', name: 'Barracks', cost: 300, hp: 700, armor: 'building', w: 2, h: 2, power: -20, sight: 3, prereqs: ['windtrap'], tech: 1, queue: 'structure', produces: 'infantry', upgrades: 1, upgradeCost: 300, shape: 'barracks' },
-    silo: { id: 'silo', name: 'Spice Silo', cost: 150, hp: 450, armor: 'building', w: 1, h: 1, power: -5, sight: 2, prereqs: ['refinery'], tech: 2, queue: 'structure', storage: 6000, shape: 'silo' },
+    silo: { id: 'silo', name: 'Ochre Silo', cost: 150, hp: 450, armor: 'building', w: 1, h: 1, power: -5, sight: 2, prereqs: ['refinery'], tech: 2, queue: 'structure', storage: 6000, shape: 'silo' },
     lightfactory: { id: 'lightfactory', name: 'Light Factory', cost: 500, hp: 800, armor: 'building', w: 3, h: 2, power: -20, sight: 3, prereqs: ['refinery'], tech: 2, queue: 'structure', produces: 'vehicle', upgrades: 1, upgradeCost: 400, shape: 'factory' },
     heavyfactory: { id: 'heavyfactory', name: 'Heavy Factory', cost: 1000, hp: 1100, armor: 'building', w: 3, h: 3, power: -35, sight: 3, prereqs: ['lightfactory'], tech: 3, queue: 'structure', produces: 'vehicle', upgrades: 2, upgradeCost: 800, shape: 'heavyfactory' },
     outpost: { id: 'outpost', name: 'Outpost', cost: 750, hp: 800, armor: 'building', w: 2, h: 2, power: -30, sight: 8, prereqs: ['barracks'], tech: 3, queue: 'structure', radar: true, shape: 'radar' },
     hitech: { id: 'hitech', name: 'High Tech Factory', cost: 1150, hp: 1000, armor: 'building', w: 3, h: 3, power: -35, sight: 3, prereqs: ['heavyfactory', 'outpost'], tech: 5, queue: 'structure', produces: 'aircraft', airfield: true, upgrades: 2, upgradeCost: 1000, shape: 'hitech' },
     repairpad: { id: 'repairpad', name: 'Repair Pad', cost: 800, hp: 1000, armor: 'building', w: 3, h: 3, power: -20, sight: 3, prereqs: ['heavyfactory', 'conyard@2'], tech: 5, queue: 'structure', repairPad: true, shape: 'repairpad' },
     starport: { id: 'starport', name: 'Starport', cost: 1500, hp: 1500, armor: 'building', w: 3, h: 3, power: -50, sight: 4, prereqs: ['heavyfactory', 'conyard@2'], tech: 6, queue: 'structure', produces: 'starport', shape: 'starport' },
-    ix: { id: 'ix', name: 'IX Research Centre', cost: 1000, hp: 900, armor: 'building', w: 2, h: 2, power: -40, sight: 3, prereqs: ['heavyfactory', 'conyard@3'], tech: 6, queue: 'structure', shape: 'lab' },
+    ix: { id: 'ix', name: 'Arcanum Research Centre', cost: 1000, hp: 900, armor: 'building', w: 2, h: 2, power: -40, sight: 3, prereqs: ['heavyfactory', 'conyard@3'], tech: 6, queue: 'structure', shape: 'lab' },
     palace: { id: 'palace', name: 'Palace', cost: 1600, hp: 1800, armor: 'building', w: 3, h: 3, power: -50, sight: 5, prereqs: ['ix', 'conyard@3'], tech: 8, queue: 'structure', upgrades: 1, upgradeCost: 1200, shape: 'palace',
       superweapon: [
-        { id: 'deathhand', name: 'Death Hand', kind: 'missile', charge: 6300, damage: 1500, radius: 1024, delay: 80, factions: ['harkonnen'] },
-        // A Fremen war party: fighters on foot and the worm riders they call up with them.
-        { id: 'fremen', name: 'Fremen War Party', kind: 'reinforce', charge: 4500, damage: 0, radius: 0, delay: 30, units: ['fremen', 'fremen', 'fremen', 'fremen', 'wormrider', 'wormrider'], factions: ['atreides'] },
+        { id: 'deathhand', name: 'Grael Hammer', kind: 'missile', charge: 6300, damage: 1500, radius: 1024, delay: 80, factions: ['harkonnen'] },
+        // A nomad war party: fighters on foot and the wyrm riders they call up with them.
+        { id: 'fremen', name: 'Nomad War Party', kind: 'reinforce', charge: 4500, damage: 0, radius: 0, delay: 30, units: ['fremen', 'fremen', 'fremen', 'fremen', 'wormrider', 'wormrider'], factions: ['atreides'] },
         { id: 'saboteur', name: 'Saboteur Cell', kind: 'reinforce', charge: 4500, damage: 0, radius: 0, delay: 15, units: ['saboteur', 'saboteur', 'stealthraider', 'stealthraider', 'stealthraider'], atBase: true, factions: ['ordos'] },
       ] },
     // A tier past the Palace: each house answers in its own way.
-    sonicarray: { id: 'sonicarray', name: 'Sonic Array', cost: 2200, hp: 900, armor: 'building', w: 3, h: 3, power: -120, sight: 5, prereqs: ['palace@1', 'ix'], factions: ['atreides'], tech: 10, queue: 'structure', needsPower: true, shape: 'sonicarray',
-      superweapon: { id: 'sonicbarrage', name: 'Sonic Barrage', kind: 'storm', charge: 5400, damage: 260, radius: 1152, delay: 60, strikes: 24, duration: 180, boltRadius: 384 } },
+    sonicarray: { id: 'sonicarray', name: 'Resonance Array', cost: 2200, hp: 900, armor: 'building', w: 3, h: 3, power: -120, sight: 5, prereqs: ['palace@1', 'ix'], factions: ['atreides'], tech: 10, queue: 'structure', needsPower: true, shape: 'sonicarray',
+      superweapon: { id: 'sonicbarrage', name: 'Resonance Barrage', kind: 'storm', charge: 5400, damage: 260, radius: 1152, delay: 60, strikes: 24, duration: 180, boltRadius: 384 } },
     droppad: { id: 'droppad', name: 'Drop Platform', cost: 2500, hp: 1000, armor: 'building', w: 3, h: 3, power: -80, sight: 5, prereqs: ['palace@1', 'hitech'], factions: ['harkonnen'], tech: 10, queue: 'structure', shape: 'dropship',
-      superweapon: { id: 'devastatordrop', name: 'Devastator Drop', kind: 'reinforce', charge: 4500, damage: 0, radius: 0, delay: 45, atBase: true, units: ['devastator', 'devastator'] } },
-    choam: { id: 'choam', name: 'CHOAM Observation Post', cost: 2000, hp: 700, armor: 'building', w: 2, h: 2, power: -100, sight: 10, prereqs: ['palace@1', 'outpost'], factions: ['ordos'], tech: 9, queue: 'structure', needsPower: true, shape: 'satellite',
-      superweapon: { id: 'choamsweep', name: 'CHOAM Surveillance', kind: 'reveal', charge: 2700, damage: 0, radius: 4608, delay: 15, duration: 900 } },
+      superweapon: { id: 'devastatordrop', name: 'Ravager Drop', kind: 'reinforce', charge: 4500, damage: 0, radius: 0, delay: 45, atBase: true, units: ['devastator', 'devastator'] } },
+    choam: { id: 'choam', name: 'Guild Observation Post', cost: 2000, hp: 700, armor: 'building', w: 2, h: 2, power: -100, sight: 10, prereqs: ['palace@1', 'outpost'], factions: ['ordos'], tech: 9, queue: 'structure', needsPower: true, shape: 'satellite',
+      superweapon: { id: 'choamsweep', name: 'Guild Surveillance', kind: 'reveal', charge: 2700, damage: 0, radius: 4608, delay: 15, duration: 900 } },
     scrambler: { id: 'scrambler', name: 'Scrambler Field', cost: 1500, hp: 600, armor: 'building', w: 2, h: 2, power: -100, sight: 4, prereqs: ['ix'], factions: ['ordos'], tech: 8, queue: 'structure', gap: 6, needsPower: true, shape: 'gap' },
     gunturret: { id: 'gunturret', name: 'Gun Turret', cost: 550, hp: 750, armor: 'building', w: 1, h: 1, power: -10, sight: 6, prereqs: ['barracks'], tech: 2, queue: 'defense', weapon: 'gunturret', shape: 'turret' },
     rocketturret: { id: 'rocketturret', name: 'Rocket Turret', cost: 750, hp: 700, armor: 'building', w: 1, h: 1, power: -20, sight: 8, prereqs: ['outpost', 'conyard@1'], tech: 4, queue: 'defense', weapon: 'rocketturret', needsPower: true, shape: 'rocketturret' },
     wall: { id: 'wall', name: 'Wall', cost: 50, hp: 500, armor: 'building', w: 1, h: 1, power: 0, sight: 0, prereqs: ['barracks'], tech: 1, queue: 'defense', wall: true, shape: 'wall' },
   },
   factions: [
-    { id: 'atreides', name: 'Atreides', side: 'atreides', color: '#3a72d6', accent: '#a9c8ff', blurb: 'Honour and loyalty. Fremen warriors, Grenadiers and the Sonic Tank.', startUnits: ['mcv', 'lightinf', 'lightinf', 'trooper', 'quad'] },
-    { id: 'harkonnen', name: 'Harkonnen', side: 'harkonnen', color: '#c8362c', accent: '#ffab9e', blurb: 'Brute force. Sardaukar and the Devastator.', startUnits: ['mcv', 'lightinf', 'lightinf', 'trooper', 'quad'] },
-    { id: 'ordos', name: 'Ordos', side: 'ordos', color: '#3c9b44', accent: '#b2e8a9', blurb: 'Cunning and wealth. Raiders and the Deviator.', startUnits: ['mcv', 'lightinf', 'lightinf', 'trooper', 'quad'] },
+    { id: 'atreides', name: 'Valdris', side: 'atreides', color: '#3a72d6', accent: '#a9c8ff', blurb: 'Honour and loyalty. Sand nomads, Grenadiers and the Resonance Tank.', startUnits: ['mcv', 'lightinf', 'lightinf', 'trooper', 'quad'] },
+    { id: 'harkonnen', name: 'Grael', side: 'harkonnen', color: '#c8362c', accent: '#ffab9e', blurb: 'Brute force. Praetorians and the Ravager.', startUnits: ['mcv', 'lightinf', 'lightinf', 'trooper', 'quad'] },
+    { id: 'ordos', name: 'Sylk', side: 'ordos', color: '#3c9b44', accent: '#b2e8a9', blurb: 'Cunning and wealth. Raiders and the Subverter.', startUnits: ['mcv', 'lightinf', 'lightinf', 'trooper', 'quad'] },
   ],
   maps,
   startCredits: { low: 3000, standard: 7000, high: 12000 },

@@ -114,6 +114,24 @@ describeDb('mmo content fingerprints (PW33, real PostgreSQL)', () => {
     }
   }, 60_000);
 
+  it('keeps a region pinned before the original-era rename runnable', async () => {
+    const fx = await seedFixtureWorld({ leaseMs: 300_000, playerCount: 2 });
+    const sim = (fx.region.seed as { sim?: RegionSimSpec }).sim!;
+    const legacy = PRESENTATION_EQUIVALENT_PACK_DIGESTS[sim.packId]?.at(-1);
+    expect(legacy, `a recorded predecessor for ${sim.packId}`).toBeTruthy();
+    // The fingerprint the previous build stored: same engine, rules and worldgen,
+    // the pack digest from before the rename.
+    const before = regionFingerprints(sim, PERSISTENT_RULES_V1, legacy!.digest);
+    expect(before.content).not.toBe(regionFingerprints(sim, PERSISTENT_RULES_V1).content);
+    await mmoQuery('update region set fingerprints = $2::jsonb where region_id = $1',
+      [fx.regionId, JSON.stringify(before)]);
+    const runner = mkRunner(fx.regionId, fx.workerId);
+    await runner.start();
+    expect(runner.currentGame).toBeTruthy();
+    await runner.stop();
+    await releaseRegionLease(fx.regionId, fx.workerId).catch(() => undefined);
+  }, 60_000);
+
   it('fingerprints are deterministic and content-sensitive', async () => {
     const spec: RegionSimSpec = {
       packId: 'td', mapId: 'td-tiberium-gardens', seed: 42,

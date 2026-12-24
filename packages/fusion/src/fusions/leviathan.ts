@@ -1,8 +1,8 @@
 // Fusion: Leviathan Isles — the first community-designed fusion.
 //
-// Red Alert 2's countries, teams, land, sea and air forces and superweapons fight over a huge
+// Paradox: Second Front's nations, teams, land, sea and air forces and superweapons fight over a huge
 // archipelago. Each home island holds too little ore to win on; the real wealth is a vast
-// deposit on the central island. Dune's sandworms hunt the open sea and the sands around every
+// deposit on the central island. Sandreach's sand wyrms hunt the open sea and the sands around every
 // resource field, so every harvester run and every naval push is a gamble.
 import { MapFeature, MapField, MapPreset, RulePack } from '../rules.js';
 import { quad } from '../packs/mapkit.js';
@@ -93,7 +93,7 @@ export const leviathanPack: RulePack = {
   ...ra2Pack,
   id: 'leviathan',
   name: 'Leviathan Isles',
-  fidelityNote: 'Fusion: Red Alert 2 forces on a worm-infested archipelago (Dune sandworms in the sea and on the sands). A community fusion on the Comrade Fusion Engine.',
+  fidelityNote: 'Fusion: Paradox: Second Front forces on a wyrm-infested archipelago (Sandreach sand wyrms in the sea and on the sands). A community fusion on the Comrade Fusion Engine.',
   maps: [leviathanIsles, twinFords],
   mechanics: {
     ...ra2Pack.mechanics,

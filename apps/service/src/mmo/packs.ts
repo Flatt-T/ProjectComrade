@@ -29,7 +29,7 @@ export const PERSISTENT_PACK_MANIFEST: PersistentPackEntry[] = [
     packId: 'td',
     revision: 'td-persistent-1',
     status: 'supported',
-    notes: 'Tiberian Dawn rules pack — the persistent beta baseline. GDI/Nod mixed forces verified under persistent rules (PW17).',
+    notes: 'Dawnline rules pack (id td) — the persistent beta baseline. Meridian Accord / Ashen Covenant mixed forces verified under persistent rules (PW17).',
   },
   {
     packId: 'mashup-world',

@@ -26,7 +26,7 @@ export const PAGES: PageMeta[] = [
   },
   {
     path: '/kb/games', title: 'Games available in Project Comrade',
-    description: 'Classic C&C, Classic Red Alert, Tiberian Dawn Style, Red Alert Style, Dune Style, Red Alert 2 Style and Leviathan Isles.',
+    description: 'Classic C&C and Classic Red Alert, then the Fusion era styles: Dawnline, Paradox, Sandreach, Leviathan Isles, Starfront and more.',
     group: 'Play', navLabel: 'Games',
   },
   {
@@ -50,78 +50,78 @@ export const PAGES: PageMeta[] = [
     group: 'Classic', navLabel: 'Classic Red Alert',
   },
   {
-    path: '/kb/tiberian-dawn', title: 'Tiberian Dawn Style on the Fusion Engine',
-    description: 'GDI versus Nod with spreading Tiberium, building upgrades, the Ion Cannon and the Temple of Nod.',
-    group: 'Fusion', navLabel: 'Tiberian Dawn',
+    path: '/kb/dawnline', title: 'Dawnline on the Fusion Engine',
+    description: 'The Meridian Accord against the Ashen Covenant: spreading verdite, building upgrades, the Orbital Lance and the Ashen Sanctum.',
+    group: 'Fusion', navLabel: 'Dawnline',
   },
   {
-    path: '/kb/red-alert', title: 'Red Alert Style on the Fusion Engine',
-    description: 'Allies versus Soviets with ore and gems, navies, the Chronosphere, the Iron Curtain and Tesla coils.',
-    group: 'Fusion', navLabel: 'Red Alert',
+    path: '/kb/paradox-first-front', title: 'Paradox: First Front on the Fusion Engine',
+    description: 'The Lantern Concord against the Iron Steppe Union with ore and gems, navies, the Phase Gate, the Bulwark Field and arc coils.',
+    group: 'Fusion', navLabel: 'Paradox: First Front',
   },
   {
-    path: '/kb/dune', title: 'Dune Style on the Fusion Engine',
-    description: 'House Atreides, Harkonnen and Ordos on Arrakis: spice, sandworms, rock-only building and Palace powers.',
-    group: 'Fusion', navLabel: 'Dune',
+    path: '/kb/sandreach', title: 'Sandreach on the Fusion Engine',
+    description: 'Houses Valdris, Grael and Sylk on the desert: ochre, sand wyrms, rock-only building and Palace powers.',
+    group: 'Fusion', navLabel: 'Sandreach',
   },
   {
-    path: '/kb/red-alert-2', title: 'Red Alert 2 Style on the Fusion Engine',
-    description: 'Nine countries on two sides. Prism and Tesla tech, Chrono Miners, country specials and battle-lab upgrades.',
-    group: 'Fusion', navLabel: 'Red Alert 2',
+    path: '/kb/paradox-second-front', title: 'Paradox: Second Front on the Fusion Engine',
+    description: 'Nine nations on two sides. Lens and arc tech, Phase Miners, national specials and battle-lab upgrades.',
+    group: 'Fusion', navLabel: 'Paradox: Second Front',
   },
   {
     path: '/kb/leviathan-isles', title: 'Fusion: Leviathan Isles',
-    description: 'Red Alert 2 armies on a worm-infested archipelago. Thin ore at home, riches in the centre, sandworms in the sea.',
+    description: 'Paradox: Second Front armies on a wyrm-infested archipelago. Thin ore at home, riches in the centre, sand wyrms in the sea.',
     group: 'Fusion', navLabel: 'Leviathan Isles',
   },
   {
-    path: '/kb/tiberian-dawn/gdi', title: 'GDI in Tiberian Dawn Style',
-    description: 'How to play GDI in Project Comrade: Mammoth Tanks, the Ion Cannon, Dropship Bay, upgrades and the full unit list.',
-    group: 'Sides', navLabel: 'GDI',
+    path: '/kb/dawnline/meridian-accord', title: 'The Meridian Accord in Dawnline',
+    description: 'How to play the Meridian Accord in Project Comrade: Bastion Tanks, the Orbital Lance, Dropship Bay, upgrades and the full unit list.',
+    group: 'Sides', navLabel: 'Meridian Accord',
   },
   {
-    path: '/kb/tiberian-dawn/nod', title: 'Nod in Tiberian Dawn Style',
-    description: 'How to play the Brotherhood of Nod: stealth, the Obelisk, nuclear strike, chemical missiles and Nod units.',
-    group: 'Sides', navLabel: 'Nod',
+    path: '/kb/dawnline/ashen-covenant', title: 'The Ashen Covenant in Dawnline',
+    description: 'How to play the Ashen Covenant: stealth, the Pale Spire, nuclear strike, chemical missiles and Covenant units.',
+    group: 'Sides', navLabel: 'Ashen Covenant',
   },
   {
-    path: '/kb/red-alert/allies', title: 'Allies in Red Alert Style',
-    description: 'How to play the Allies in Project Comrade: Tanya, Chronosphere, navy, artillery upgrade and Allied units.',
-    group: 'Sides', navLabel: 'Allies (Red Alert)',
+    path: '/kb/paradox-first-front/lantern-concord', title: 'The Lantern Concord in Paradox: First Front',
+    description: 'How to play the Lantern Concord in Project Comrade: Vela, the Phase Gate, navy, artillery upgrade and Concord units.',
+    group: 'Sides', navLabel: 'Lantern Concord (First Front)',
   },
   {
-    path: '/kb/red-alert/soviets', title: 'Soviets in Red Alert Style',
-    description: 'How to play the Soviets in Project Comrade: heavy tanks, Tesla coils, Iron Curtain, nuke and Soviet units.',
-    group: 'Sides', navLabel: 'Soviets (Red Alert)',
+    path: '/kb/paradox-first-front/iron-steppe-union', title: 'The Iron Steppe Union in Paradox: First Front',
+    description: 'How to play the Iron Steppe Union in Project Comrade: heavy tanks, arc coils, the Bulwark Field, the bomb and Union units.',
+    group: 'Sides', navLabel: 'Iron Steppe Union (First Front)',
   },
   {
-    path: '/kb/dune/atreides', title: 'House Atreides in Dune Style',
-    description: 'How to play House Atreides: Fremen war parties, Sonic Tank, Grenadiers, Construction Yard upgrades and units.',
-    group: 'Sides', navLabel: 'Atreides',
+    path: '/kb/sandreach/valdris', title: 'House Valdris in Sandreach',
+    description: 'How to play House Valdris: nomad war parties, the Resonance Tank, Grenadiers, Construction Yard upgrades and units.',
+    group: 'Sides', navLabel: 'Valdris',
   },
   {
-    path: '/kb/dune/harkonnen', title: 'House Harkonnen in Dune Style',
-    description: 'How to play House Harkonnen: Sardaukar, Devastator, Death Hand, factory upgrades and Harkonnen units.',
-    group: 'Sides', navLabel: 'Harkonnen',
+    path: '/kb/sandreach/grael', title: 'House Grael in Sandreach',
+    description: 'How to play House Grael: Praetorians, the Ravager, the Grael Hammer, factory upgrades and Grael units.',
+    group: 'Sides', navLabel: 'Grael',
   },
   {
-    path: '/kb/dune/ordos', title: 'House Ordos in Dune Style',
-    description: 'How to play House Ordos: Raiders, Deviator, Saboteur cell, CHOAM Starport prices and Ordos upgrades.',
-    group: 'Sides', navLabel: 'Ordos',
+    path: '/kb/sandreach/sylk', title: 'House Sylk in Sandreach',
+    description: 'How to play House Sylk: Raiders, the Subverter, the Saboteur cell, Guild Starport prices and Sylk upgrades.',
+    group: 'Sides', navLabel: 'Sylk',
   },
   {
-    path: '/kb/red-alert-2/allies', title: 'Allies in Red Alert 2 Style',
-    description: 'America, Britain, France, Germany and Korea: Prism Tanks, Chronosphere, Weather Control and Allied units.',
-    group: 'Sides', navLabel: 'Allies (Red Alert 2)',
+    path: '/kb/paradox-second-front/lantern-concord', title: 'The Lantern Concord in Paradox: Second Front',
+    description: 'Aurelia, Thornwick, Bellegarde, Hohenmark and Seren: Lens Tanks, the Phase Gate, the Storm Engine and Concord units.',
+    group: 'Sides', navLabel: 'Lantern Concord (Second Front)',
   },
   {
-    path: '/kb/red-alert-2/soviets', title: 'Soviets in Red Alert 2 Style',
-    description: 'Russia, Cuba, Iraq and Libya: Apocalypse Tanks, Iron Curtain, nuclear missile, Tesla and Soviet units.',
-    group: 'Sides', navLabel: 'Soviets (Red Alert 2)',
+    path: '/kb/paradox-second-front/iron-steppe-union', title: 'The Iron Steppe Union in Paradox: Second Front',
+    description: 'Krasnar, Isla Brava, Ashkar and Dusthaven: Juggernaut Tanks, the Bulwark Field, the nuclear missile, arc tech and Union units.',
+    group: 'Sides', navLabel: 'Iron Steppe Union (Second Front)',
   },
   {
     path: '/kb/upgrades', title: 'Upgrade progression for every side',
-    description: 'Building upgrade ladders for GDI, Nod, Allies, Soviets, Atreides, Harkonnen, Ordos and Red Alert 2 countries.',
+    description: 'Building upgrade ladders for every Fusion side: Dawnline, Paradox and Sandreach, with the Second Front nations.',
     group: 'Reference', navLabel: 'Upgrades',
   },
   {
@@ -130,6 +130,27 @@ export const PAGES: PageMeta[] = [
     group: 'Reference', navLabel: 'Units',
   },
 ];
+
+/**
+ * Guide URLs that moved when the Fusion styles took original names (24 December
+ * 2026). Each old path is written as a small redirect page, so links and search
+ * results keep working; redirects are not listed in the sitemap.
+ */
+export const KB_REDIRECTS: Record<string, string> = {
+  '/kb/tiberian-dawn': '/kb/dawnline',
+  '/kb/tiberian-dawn/gdi': '/kb/dawnline/meridian-accord',
+  '/kb/tiberian-dawn/nod': '/kb/dawnline/ashen-covenant',
+  '/kb/red-alert': '/kb/paradox-first-front',
+  '/kb/red-alert/allies': '/kb/paradox-first-front/lantern-concord',
+  '/kb/red-alert/soviets': '/kb/paradox-first-front/iron-steppe-union',
+  '/kb/dune': '/kb/sandreach',
+  '/kb/dune/atreides': '/kb/sandreach/valdris',
+  '/kb/dune/harkonnen': '/kb/sandreach/grael',
+  '/kb/dune/ordos': '/kb/sandreach/sylk',
+  '/kb/red-alert-2': '/kb/paradox-second-front',
+  '/kb/red-alert-2/allies': '/kb/paradox-second-front/lantern-concord',
+  '/kb/red-alert-2/soviets': '/kb/paradox-second-front/iron-steppe-union',
+};
 
 export function pageByPath(path: string): PageMeta | undefined {
   return PAGES.find(p => p.path === path);

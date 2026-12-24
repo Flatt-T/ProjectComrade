@@ -264,7 +264,8 @@ describe('Tiberian Dawn pack', () => {
     for (const s of scenarios) {
       const preset = tdPack.maps.find(m => m.id === s.id);
       expect(preset, `${s.id} exists on the Fusion Engine`).toBeTruthy();
-      expect(preset!.name).toBe(s.name);
+      // Same ground, original names: Dawnline titles its battlefields itself (owner
+      // decision, 24 December 2026), so only the id and size must match the slice.
       // The authored scenarios are 60x60 inside the engine's 64-cell grid.
       expect([preset!.width, preset!.height]).toEqual([60, 60]);
     }

@@ -2,13 +2,14 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STYLES } from '../../../../packages/contracts/src/index';
-import { EXTRA_SITEMAP_PATHS, PAGES, pageByPath } from './catalog';
+import { EXTRA_SITEMAP_PATHS, KB_REDIRECTS, PAGES, pageByPath } from './catalog';
 import { esc } from './escape';
+import { emblemFor, emblemSvg } from '../emblems';
 import {
   countrySectionsHtml, creditsHtml, fidelityHtml, mapsHtml, packById, PACKS, sideRoster,
   structuresHtml, superweaponsHtml, unitsHtml, upgradesHtml, type SideFilter,
 } from './fromPacks';
-import { renderDocument, robotsTxt, sitemapXml, type RenderedPage } from './html';
+import { renderDocument, renderRedirect, robotsTxt, sitemapXml, type RenderedPage } from './html';
 import {
   CLASSIC_CNC, CLASSIC_RA, CONTROLS, GAME_OVERVIEWS, HOW_TO_PLAY, INDEX_INTRO, PERSISTENT_WORLD, SIDE_INTRO, h2, p,
 } from './prose';
@@ -18,15 +19,15 @@ const tdClassicMaps = JSON.parse(readFileSync(resolve(here, '../../../../packs/t
 const raClassicMaps = JSON.parse(readFileSync(resolve(here, '../../../../packs/ra1/comrade/maps.json'), 'utf8')) as { name: string; description: string }[];
 
 export const SIDE_PAGES: { path: string; filter: SideFilter }[] = [
-  { path: '/kb/tiberian-dawn/gdi', filter: { packId: 'td', factionId: 'gdi', displayName: 'GDI' } },
-  { path: '/kb/tiberian-dawn/nod', filter: { packId: 'td', factionId: 'nod', displayName: 'Nod' } },
-  { path: '/kb/red-alert/allies', filter: { packId: 'ra1', factionId: 'allies', displayName: 'Allies' } },
-  { path: '/kb/red-alert/soviets', filter: { packId: 'ra1', factionId: 'soviet', displayName: 'Soviets' } },
-  { path: '/kb/dune/atreides', filter: { packId: 'dune', factionId: 'atreides', displayName: 'Atreides' } },
-  { path: '/kb/dune/harkonnen', filter: { packId: 'dune', factionId: 'harkonnen', displayName: 'Harkonnen' } },
-  { path: '/kb/dune/ordos', filter: { packId: 'dune', factionId: 'ordos', displayName: 'Ordos' } },
-  { path: '/kb/red-alert-2/allies', filter: { packId: 'ra2', side: 'allies', displayName: 'Allies' } },
-  { path: '/kb/red-alert-2/soviets', filter: { packId: 'ra2', side: 'soviets', displayName: 'Soviets' } },
+  { path: '/kb/dawnline/meridian-accord', filter: { packId: 'td', factionId: 'gdi', displayName: 'Meridian Accord' } },
+  { path: '/kb/dawnline/ashen-covenant', filter: { packId: 'td', factionId: 'nod', displayName: 'Ashen Covenant' } },
+  { path: '/kb/paradox-first-front/lantern-concord', filter: { packId: 'ra1', factionId: 'allies', displayName: 'Lantern Concord' } },
+  { path: '/kb/paradox-first-front/iron-steppe-union', filter: { packId: 'ra1', factionId: 'soviet', displayName: 'Iron Steppe Union' } },
+  { path: '/kb/sandreach/valdris', filter: { packId: 'dune', factionId: 'atreides', displayName: 'Valdris' } },
+  { path: '/kb/sandreach/grael', filter: { packId: 'dune', factionId: 'harkonnen', displayName: 'Grael' } },
+  { path: '/kb/sandreach/sylk', filter: { packId: 'dune', factionId: 'ordos', displayName: 'Sylk' } },
+  { path: '/kb/paradox-second-front/lantern-concord', filter: { packId: 'ra2', side: 'allies', displayName: 'Lantern Concord' } },
+  { path: '/kb/paradox-second-front/iron-steppe-union', filter: { packId: 'ra2', side: 'soviets', displayName: 'Iron Steppe Union' } },
 ];
 
 function meta(path: string) {
@@ -46,10 +47,10 @@ function classicMaps(maps: { name: string; description: string }[]): string {
 const STYLE_HREF: Record<string, string> = {
   'td-classic': '/kb/classic-cnc',
   ra1: '/kb/classic-red-alert',
-  'td-fusion': '/kb/tiberian-dawn',
-  'ra1-fusion': '/kb/red-alert',
-  dune2k: '/kb/dune',
-  ra2: '/kb/red-alert-2',
+  'td-fusion': '/kb/dawnline',
+  'ra1-fusion': '/kb/paradox-first-front',
+  dune2k: '/kb/sandreach',
+  ra2: '/kb/paradox-second-front',
   'fusion-leviathan': '/kb/leviathan-isles',
 };
 
@@ -69,7 +70,13 @@ function sidePage(path: string, filter: SideFilter): RenderedPage {
   const pack = packById(filter.packId);
   const intro = SIDE_INTRO[path] ?? '';
   const countries = filter.side ? countrySectionsHtml(pack, filter.side) : '';
+  const faction = filter.factionId ? pack.factions.find(f => f.id === filter.factionId) : pack.factions.find(f => f.side === filter.side);
+  const emblem = emblemFor(pack.id, filter.side ?? faction?.side);
+  const badge = emblem
+    ? `<p class="kb-badge" style="color:${esc(faction?.color ?? '#d5bc68')}">${emblemSvg(emblem, 40)} <b>${esc(filter.displayName)}</b> · ${esc(pack.name)}</p>`
+    : '';
   const body = [
+    badge,
     intro,
     fidelityHtml(pack),
     h2('Upgrade progression'),
@@ -120,31 +127,31 @@ export function buildPages(): RenderedPage[] {
     {
       meta: meta('/kb/classic-cnc'),
       body: CLASSIC_CNC + classicMaps(tdClassicMaps)
-        + p('For lockstep multiplayer on the same ground, play Tiberian Dawn Style.')
-        + `<p><a href="/kb/tiberian-dawn">Tiberian Dawn Style</a> · <a href="/kb/tiberian-dawn/gdi">GDI</a> · <a href="/kb/tiberian-dawn/nod">Nod</a></p>`,
+        + p('For lockstep multiplayer on the same ground, play Dawnline: its two-player battlefields match these cell for cell.')
+        + `<p><a href="/kb/dawnline">Dawnline</a> · <a href="/kb/dawnline/meridian-accord">Meridian Accord</a> · <a href="/kb/dawnline/ashen-covenant">Ashen Covenant</a></p>`,
     },
     {
       meta: meta('/kb/classic-red-alert'),
       body: CLASSIC_RA + classicMaps(raClassicMaps)
-        + p('For lockstep multiplayer with navies and superweapons, play Red Alert Style.')
-        + `<p><a href="/kb/red-alert">Red Alert Style</a> · <a href="/kb/red-alert/allies">Allies</a> · <a href="/kb/red-alert/soviets">Soviets</a></p>`,
+        + p('For lockstep multiplayer with navies and superweapons, play Paradox: First Front.')
+        + `<p><a href="/kb/paradox-first-front">Paradox: First Front</a> · <a href="/kb/paradox-first-front/lantern-concord">Lantern Concord</a> · <a href="/kb/paradox-first-front/iron-steppe-union">Iron Steppe Union</a></p>`,
     },
-    fusionOverview('/kb/tiberian-dawn', 'td', [
-      { href: '/kb/tiberian-dawn/gdi', name: 'GDI' },
-      { href: '/kb/tiberian-dawn/nod', name: 'Nod' },
+    fusionOverview('/kb/dawnline', 'td', [
+      { href: '/kb/dawnline/meridian-accord', name: 'Meridian Accord' },
+      { href: '/kb/dawnline/ashen-covenant', name: 'Ashen Covenant' },
     ]),
-    fusionOverview('/kb/red-alert', 'ra1', [
-      { href: '/kb/red-alert/allies', name: 'Allies' },
-      { href: '/kb/red-alert/soviets', name: 'Soviets' },
+    fusionOverview('/kb/paradox-first-front', 'ra1', [
+      { href: '/kb/paradox-first-front/lantern-concord', name: 'Lantern Concord' },
+      { href: '/kb/paradox-first-front/iron-steppe-union', name: 'Iron Steppe Union' },
     ]),
-    fusionOverview('/kb/dune', 'dune', [
-      { href: '/kb/dune/atreides', name: 'Atreides' },
-      { href: '/kb/dune/harkonnen', name: 'Harkonnen' },
-      { href: '/kb/dune/ordos', name: 'Ordos' },
+    fusionOverview('/kb/sandreach', 'dune', [
+      { href: '/kb/sandreach/valdris', name: 'House Valdris' },
+      { href: '/kb/sandreach/grael', name: 'House Grael' },
+      { href: '/kb/sandreach/sylk', name: 'House Sylk' },
     ]),
-    fusionOverview('/kb/red-alert-2', 'ra2', [
-      { href: '/kb/red-alert-2/allies', name: 'Allies' },
-      { href: '/kb/red-alert-2/soviets', name: 'Soviets' },
+    fusionOverview('/kb/paradox-second-front', 'ra2', [
+      { href: '/kb/paradox-second-front/lantern-concord', name: 'Lantern Concord' },
+      { href: '/kb/paradox-second-front/iron-steppe-union', name: 'Iron Steppe Union' },
     ]),
     {
       meta: meta('/kb/leviathan-isles'),
@@ -155,10 +162,10 @@ export function buildPages(): RenderedPage[] {
         h2('Battlefields'),
         mapsHtml(packById('leviathan')),
         h2('Armies'),
-        p('Countries and units are the Red Alert 2 roster. Use those side guides for upgrades and units.'),
+        p('Nations and units are the Paradox: Second Front roster. Use those side guides for upgrades and units.'),
         sideLinks([
-          { href: '/kb/red-alert-2/allies', name: 'Allies (Red Alert 2)' },
-          { href: '/kb/red-alert-2/soviets', name: 'Soviets (Red Alert 2)' },
+          { href: '/kb/paradox-second-front/lantern-concord', name: 'Lantern Concord (Second Front)' },
+          { href: '/kb/paradox-second-front/iron-steppe-union', name: 'Iron Steppe Union (Second Front)' },
         ]),
       ].join('\n'),
     },
@@ -212,7 +219,11 @@ export function sitemapPaths(): string[] {
 }
 
 export function renderedDocuments(): { file: string; html: string }[] {
-  return buildPages().map(page => ({ file: fileForPath(page.meta.path), html: renderDocument(page) }));
+  return [
+    ...buildPages().map(page => ({ file: fileForPath(page.meta.path), html: renderDocument(page) })),
+    // Old guide URLs point at their renamed pages.
+    ...Object.entries(KB_REDIRECTS).map(([from, to]) => ({ file: fileForPath(from), html: renderRedirect(to) })),
+  ];
 }
 
 export { robotsTxt, sitemapXml, PACKS, sideRoster };
