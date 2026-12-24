@@ -217,6 +217,8 @@ export class RegionRunner {
   private regionFingerprints?: RegionFingerprints;
   /** Content fingerprints this build restores: its own plus presentation-equivalent ones. */
   private acceptedContent?: Set<string>;
+  /** What a starting runner is doing right now, for players waiting on it. */
+  startProgress: { phase: string; tick?: number; targetTick?: number; sinceMs: number } = { phase: 'idle', sinceMs: Date.now() };
   /** THU-2943: owners whose 'visitor' join is being journaled right now. */
   private readonly visitorsPending = new Set<string>();
   /** THU-2943: continue-to cells recently handed to arriving units (cell → tick). */
@@ -408,6 +410,7 @@ export class RegionRunner {
     let replayFrom = 0n;
     let restored = false;
     let attemptedSnapshots = 0;
+    this.setPhase('restoring checkpoint');
     for await (const snap of recoverySnapshots(this.opts.regionId)) {
       attemptedSnapshots++;
       if (this.leaseHeartbeatDue()) await this.renewAuthority();
@@ -518,6 +521,7 @@ export class RegionRunner {
 
     // Reproduce committed simulation effects without writing their receipts,
     // outbox messages or ledger entries again.
+    this.setPhase('replaying history');
     await this.replayCommittedTail(replayFrom);
     // Replaying commits is read-only. Confirm authority before the first
     // recovery write, even if the last replayed event took no time to apply.
@@ -544,9 +548,12 @@ export class RegionRunner {
 
     // Resolve pending journal inputs at their recorded ticks before advancing
     // the region through elapsed wall time.
+    this.setPhase('applying pending orders');
     await this.applyUnappliedEvents();
+    this.setPhase('catching up time away');
     if (!hib) await this.absorbDowntime();
     await this.catchUpTo(this.tickFor(this.opts.now()));
+    this.setPhase('finishing');
     // A pre-wake checkpoint can have a later committed tail. Recovery must
     // resume live ticking at the replayed state instead of waiting for the
     // wall clock anchored at the older checkpoint to catch up again.
@@ -606,6 +613,11 @@ export class RegionRunner {
   }
 
   /** Step the sim forward to `tick`, bounded per call so the event loop stays live. */
+  private setPhase(phase: string): void {
+    this.startProgress = { phase, sinceMs: Date.now() };
+    this.opts.log('region-start-phase', { regionId: this.opts.regionId, phase });
+  }
+
   private async advanceTo(tick: number): Promise<void> {
     const game = this.game!;
     let guard = 0;
@@ -625,6 +637,7 @@ export class RegionRunner {
       this.stats.ticksStepped++;
       if (performance.now() - lastYield > 100) {
         lastYield = performance.now();
+        if (!this.running) { this.startProgress.tick = game.tick; this.startProgress.targetTick = tick; }
         if (!this.running && lastYield - this.lastRecoveryProgress >= 30_000) {
           this.lastRecoveryProgress = lastYield;
           this.opts.log('region-recovery-progress', { regionId: this.opts.regionId, tick: game.tick, targetTick: tick });

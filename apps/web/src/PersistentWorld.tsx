@@ -412,7 +412,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         if (status !== 'applied' || r?.accepted === false) flash(rejectText(r?.reason));
       },
       onError: (code, message) => flash(`${code}: ${message}`),
-      onRetry: () => flash('The world is starting up. Joining automatically in a moment…'),
+      onRetry: (code, _ms, message) => flash(code === 'REGION_STARTING' && message ? `${message}. Joining automatically…` : 'The world is starting up. Joining automatically in a moment…'),
       onStatus: connected => {
         // PW38: nothing can be placed while the link is down, so drop the
         // placement outline instead of letting it promise a placement.

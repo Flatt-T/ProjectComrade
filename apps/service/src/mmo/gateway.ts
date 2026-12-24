@@ -106,6 +106,15 @@ export async function resolveIdentity(header: string | undefined): Promise<Regio
   return undefined;
 }
 
+const START_WAIT_MS = 5_000;
+
+/** Player-readable start-up status; internal ids and numbers beyond progress stay out. */
+export function describeStart(p: { phase: string; tick?: number; targetTick?: number; sinceMs: number } | undefined): string {
+  if (!p) return 'The world is starting up';
+  const pct = p.tick !== undefined && p.targetTick ? Math.min(99, Math.floor((p.tick / p.targetTick) * 100)) : undefined;
+  return `The world is starting up: ${p.phase}${pct !== undefined ? ` (${pct}%)` : ''}`;
+}
+
 export class MmoGateway {
   private wss: WebSocketServer;
   private conns = new Set<Conn>();
@@ -242,7 +251,17 @@ export class MmoGateway {
     const region = await this.service.regionInfo(regionId);
     if (!region) { sendError(conn.ws, 'NO_REGION', 'Unknown region'); return; }
 
-    const runner = await this.service.ensure(regionId);
+    // A region can take minutes to start (deep replay, long catch-up). Never
+    // leave the player waiting on silence: after a short wait, report what the
+    // region is doing; the client retries until the snapshot is ready.
+    const starting = this.service.ensure(regionId);
+    starting.catch(() => undefined);
+    const waited = await Promise.race([starting, new Promise<'slow'>(r => setTimeout(() => r('slow'), START_WAIT_MS))]);
+    if (waited === 'slow') {
+      if (conn.ws.readyState === conn.ws.OPEN) sendError(conn.ws, 'REGION_STARTING', describeStart(this.service.startingProgress(regionId)));
+      return;
+    }
+    const runner = waited;
     if (conn.ws.readyState !== conn.ws.OPEN) return;
     if (!runner || !runner.currentGame) { sendError(conn.ws, 'REGION_UNAVAILABLE', 'Region runner is not live'); return; }
     const epoch = runner.authorityEpoch ?? '0';

@@ -157,6 +157,12 @@ export class RegionService {
     return (await this.entryFor(regionId))?.runner;
   }
 
+  /** Progress of a runner that is still starting, or undefined when none is. */
+  startingProgress(regionId: string): RegionRunner['startProgress'] | undefined {
+    const e = this.entries.get(regionId);
+    return e && !e.runner.isRunning && !e.runner.isFailed && this.pending.has(regionId) ? e.runner.startProgress : undefined;
+  }
+
   /** Register/unregister a live subscriber socket for quiescence checks. */
   addSubscriber(regionId: string, connId: string): void {
     let set = this.subs.get(regionId);

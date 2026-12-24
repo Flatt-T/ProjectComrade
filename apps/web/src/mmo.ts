@@ -25,7 +25,7 @@ export interface MmoHandlers {
   onError?(code: string, message: string): void;
   onStatus?(connected: boolean): void;
   /** The region could not be joined yet (starting, lease hand-over); a retry is scheduled. */
-  onRetry?(code: string, inMs: number): void;
+  onRetry?(code: string, inMs: number, message: string): void;
 }
 
 /** Subscribe refusals that never clear by waiting: retrying them is pointless. */
@@ -102,7 +102,7 @@ export class MmoConnection {
         // A refused subscribe (region still starting after a deploy, lease
         // hand-over, snapshot capture failure) used to leave the player on an
         // empty map until they reloaded. Retry with backoff instead.
-        if (this.awaitingSnapshot && !PERMANENT_SUBSCRIBE_ERRORS.has(message.code)) this.scheduleRetry(message.code);
+        if (this.awaitingSnapshot && !PERMANENT_SUBSCRIBE_ERRORS.has(message.code)) this.scheduleRetry(message.code, message.message);
         else this.handlers.onError?.(message.code, message.message);
       }
       for (const l of this.listeners) l(message);
@@ -118,11 +118,11 @@ export class MmoConnection {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ protocol: MMO_PROTOCOL, ...payload }));
   }
 
-  private scheduleRetry(code: string) {
+  private scheduleRetry(code: string, message = '') {
     if (this.retryTimer || this.closed) return;
     const inMs = this.retryMs;
     this.retryMs = Math.min(RETRY_MAX_MS, this.retryMs * 2);
-    this.handlers.onRetry?.(code, inMs);
+    this.handlers.onRetry?.(code, inMs, message);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       if (this.awaitingSnapshot) this.resubscribe();
