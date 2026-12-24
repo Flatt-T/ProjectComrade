@@ -6,9 +6,11 @@
 // presentation-only, record the old digest in
 // PRESENTATION_EQUIVALENT_PACK_DIGESTS (with evidence) before re-pinning;
 // if it changes simulation data, persistent regions need a migration.
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { canonicalize } from '../../apps/service/src/mmo/store';
 import {
-  PRESENTATION_EQUIVALENT_PACK_DIGESTS, VERIFIED_BETA_ENGINES, acceptedContentFingerprints, packDigest, regionFingerprints,
+  JOURNAL_ADOPTED_RULES_DIGESTS, PRESENTATION_EQUIVALENT_PACK_DIGESTS, VERIFIED_BETA_ENGINES, acceptedContentFingerprints, packDigest, regionFingerprints,
 } from '../../apps/service/src/mmo/fingerprints';
 import { PERSISTENT_RULES_V1 } from '../../packages/contracts/src/index';
 import type { RegionSimSpec } from '../../apps/service/src/mmo/runner';
@@ -37,7 +39,6 @@ describe('persistent pack digest pin', () => {
     expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, legacy).content)).toBe(true);
     // Anything else is still refused.
     expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, 'f'.repeat(64)).content)).toBe(false);
-    expect(accepted.size).toBe(3); // today's, pre-Starfront and pre-original-era
   });
 
   it('accepts checkpoints stamped with the raw digest of a verified-equivalent engine', () => {
@@ -55,9 +56,37 @@ describe('persistent pack digest pin', () => {
     }
   });
 
-  it('packs with no recorded equivalents accept only their own fingerprint', () => {
+  it('accepts beta main-region checkpoints stamped under the pre-economy rules profile', () => {
+    // Inputs reported by beta's start status for region 918087cb (24 Dec).
+    const spec: RegionSimSpec = {
+      packId: 'mashup-world', mapId: 'worldgen', seed: 689432934, players: [],
+      worldgen: {
+        width: 192, height: 192, rivers: 6, version: 1, seaLevel: 118, landTerrain: 'clear', maxAttempts: 64,
+        biomeTerrain: 'snow', blockTerrain: 'cliff', shoreTerrain: 'clear', waterTerrain: 'water',
+        spawnSitesMin: 16, resourceRadius: 8, resourceClusters: 56,
+      } as RegionSimSpec['worldgen'],
+    };
+    vi.stubEnv('COMRADE_ENGINE_SHA', 'ef42e0e3b2405da1fa149d181c8e4496ba436c85');
+    try {
+      const refused = '9c6bd9242d0c65f45b777c411f7440d3472d3a671ed6c881cac0f30edb619a40';
+      expect(regionFingerprints(spec, PERSISTENT_RULES_V1,
+        PRESENTATION_EQUIVALENT_PACK_DIGESTS['mashup-world'][0].digest, undefined,
+        JOURNAL_ADOPTED_RULES_DIGESTS[0].digest).content).toBe(refused);
+      expect(acceptedContentFingerprints(spec, PERSISTENT_RULES_V1).has(refused)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the pre-economy rules digest is exactly today\'s profile without economy', () => {
+    const { economy: _economy, ...before } = PERSISTENT_RULES_V1;
+    expect(createHash('sha256').update(canonicalize(before)).digest('hex')).toBe(JOURNAL_ADOPTED_RULES_DIGESTS[0].digest);
+  });
+
+  it('packs with no recorded equivalents accept only their own pack', () => {
     const spec: RegionSimSpec = { packId: 'leviathan', mapId: 'leviathan-isles', seed: 42, players: [] };
-    expect([...acceptedContentFingerprints(spec, PERSISTENT_RULES_V1)])
-      .toEqual([regionFingerprints(spec, PERSISTENT_RULES_V1).content]);
+    const accepted = acceptedContentFingerprints(spec, PERSISTENT_RULES_V1);
+    expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1).content)).toBe(true);
+    expect(accepted.has(regionFingerprints(spec, PERSISTENT_RULES_V1, 'f'.repeat(64)).content)).toBe(false);
   });
 });

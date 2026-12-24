@@ -238,10 +238,25 @@ export function packDigest(packId: string): string {
 }
 
 /** Compute the full fingerprint set for a region sim spec + rules profile. */
-export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile, packOverride?: string, engineOverride?: string): RegionFingerprints {
+/**
+ * Earlier rules-profile digests whose regions run correctly under today's
+ * profile, because what was added reaches existing regions through the
+ * journal, never through their genesis setup. Checkpoints stamped under one of
+ * these still restore. Without this, beta's main region refused every
+ * checkpoint since the THU-2944 economy shipped (4 Dec) and fell back to a
+ * replay of weeks of history, leaving every player on an empty map.
+ */
+export const JOURNAL_ADOPTED_RULES_DIGESTS: readonly { digest: string; evidence: string }[] = [{
+  digest: '43c344685b9788147eda8e44a284cdf605b053b44f46db9bfd157c6b22465dac',
+  evidence: 'PERSISTENT_RULES_V1 before THU-2944 (846ef4b): differs only by the added `economy` block, which an existing region adopts through one journaled `rules` event (RegionRunner.adoptEconomy), and the optional, unset `worldgen.bridges`',
+}];
+
+export function regionFingerprints(
+  spec: RegionSimSpec, rules: MmoRulesProfile, packOverride?: string, engineOverride?: string, rulesOverride?: string,
+): RegionFingerprints {
   const engine = engineOverride ?? engineFingerprint();
   const pack = packOverride ?? packDigest(spec.packId);
-  const rulesHash = sha256(canonicalize(rules));
+  const rulesHash = rulesOverride ?? sha256(canonicalize(rules));
   // F3D: a region generated with bridges also pins the capability that reads
   // them. Legacy regions hash exactly as before; a build that predates bridges
   // computes a different digest for a bridged region and refuses to start it
@@ -271,7 +286,10 @@ export function acceptedContentFingerprints(spec: RegionSimSpec, rules: MmoRules
   const current = engineFingerprint();
   const engines = new Set([current, ...VERIFIED_BETA_ENGINES.filter(v => v.checkpointEngine === current).map(v => v.artifact)]);
   const packs = [undefined, ...(PRESENTATION_EQUIVALENT_PACK_DIGESTS[spec.packId] ?? []).map(e => e.digest)];
+  const rulesDigests = [undefined, ...JOURNAL_ADOPTED_RULES_DIGESTS.map(e => e.digest)];
   const accepted = new Set<string>();
-  for (const engine of engines) for (const pack of packs) accepted.add(regionFingerprints(spec, rules, pack, engine).content);
+  for (const engine of engines) for (const pack of packs) for (const r of rulesDigests) {
+    accepted.add(regionFingerprints(spec, rules, pack, engine, r).content);
+  }
   return accepted;
 }
