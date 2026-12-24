@@ -161,9 +161,33 @@ export function engineFingerprint(): string {
   return process.env.COMRADE_COMMIT?.trim() || 'dev';
 }
 
+/**
+ * Earlier full pack digests whose content differs from today's pack ONLY in
+ * player-facing presentation (display names) — never in ids, stats, costs or
+ * any value the simulation reads. Regions and checkpoints stamped under one of
+ * these still restore. Without this, a presentation-only edit rejects every
+ * recent checkpoint of a region that predates PW33 pinning, and the runner
+ * falls back to deep replay of the whole journal: on beta (Starfront rename,
+ * acef062) the main region spent hours replaying and every player saw an
+ * empty map that never finished "Entering the persistent world…".
+ *
+ * Add an entry whenever tests/unit/pack-digest-pin.test.ts fails because of a
+ * presentation-only change, with the evidence of what changed.
+ */
+export const PRESENTATION_EQUIVALENT_PACK_DIGESTS: Readonly<Record<string, readonly { digest: string; evidence: string }[]>> = {
+  'mashup-world': [{
+    digest: '82e561a4319e68f1fb86d451a9648c22cf09bc76262f6746acc8191e390939c8',
+    evidence: 'pre-Starfront (693aae9): differs from acef062 only in 177 `name` fields of the composed conquer units',
+  }],
+  conquer: [{
+    digest: '406855051ebdcdfbad499e37ba99861eab04e302d9c51a2f7339598a5d65f303',
+    evidence: 'pre-Starfront (693aae9): differs from acef062 only in player-facing `name` fields',
+  }],
+};
+
 // Pack definitions only change across deploys; cache the digest per process.
 const packDigestCache = new Map<string, string>();
-function packDigest(packId: string): string {
+export function packDigest(packId: string): string {
   const cached = packDigestCache.get(packId);
   if (cached) return cached;
   const pack = packById(packId);
@@ -174,9 +198,9 @@ function packDigest(packId: string): string {
 }
 
 /** Compute the full fingerprint set for a region sim spec + rules profile. */
-export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile): RegionFingerprints {
+export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile, packOverride?: string): RegionFingerprints {
   const engine = engineFingerprint();
-  const pack = packDigest(spec.packId);
+  const pack = packOverride ?? packDigest(spec.packId);
   const rulesHash = sha256(canonicalize(rules));
   // F3D: a region generated with bridges also pins the capability that reads
   // them. Legacy regions hash exactly as before; a build that predates bridges
@@ -194,4 +218,16 @@ export function regionFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile):
   }));
   const content = sha256([engine, pack, rulesHash, worldgen].join('|'));
   return { v: 1, engine, pack, rules: rulesHash, worldgen, content };
+}
+
+/**
+ * Every content fingerprint this build accepts for a region: the one it stamps
+ * today plus those computed with presentation-equivalent earlier pack digests.
+ */
+export function acceptedContentFingerprints(spec: RegionSimSpec, rules: MmoRulesProfile): Set<string> {
+  const accepted = new Set([regionFingerprints(spec, rules).content]);
+  for (const { digest } of PRESENTATION_EQUIVALENT_PACK_DIGESTS[spec.packId] ?? []) {
+    accepted.add(regionFingerprints(spec, rules, digest).content);
+  }
+  return accepted;
 }

@@ -42,7 +42,7 @@ import { pickSpawnCell } from './spawn.js';
 import { mmoQuery } from './db.js';
 import { raiseNotification } from './notify.js';
 import { persistentPackRunnable } from './packs.js';
-import { regionFingerprints, type RegionFingerprints } from './fingerprints.js';
+import { acceptedContentFingerprints, regionFingerprints, type RegionFingerprints } from './fingerprints.js';
 import { applyBridgeReceipt } from './bridge/store.js';
 
 const TICK_MS = 1000 / 15;
@@ -215,6 +215,8 @@ export class RegionRunner {
   private region?: RegionRow;
   /** PW33: content fingerprint this build resolves for the region spec. */
   private regionFingerprints?: RegionFingerprints;
+  /** Content fingerprints this build restores: its own plus presentation-equivalent ones. */
+  private acceptedContent?: Set<string>;
   /** THU-2943: owners whose 'visitor' join is being journaled right now. */
   private readonly visitorsPending = new Set<string>();
   /** THU-2943: continue-to cells recently handed to arriving units (cell → tick). */
@@ -390,8 +392,9 @@ export class RegionRunner {
     // carry NULL and remain runnable (their content is unverifiable, so it is
     // never stamped with a digest it did not demonstrably run).
     this.regionFingerprints = regionFingerprints(spec, this.opts.rules);
+    this.acceptedContent = acceptedContentFingerprints(spec, this.opts.rules);
     const storedFp = this.region.fingerprints as RegionFingerprints | null | undefined;
-    if (storedFp?.content && storedFp.content !== this.regionFingerprints.content) {
+    if (storedFp?.content && !this.acceptedContent.has(storedFp.content)) {
       throw new MmoStoreError('FINGERPRINT_MISMATCH',
         `region ${this.opts.regionId} was created under different content ` +
         `(stored ${storedFp.content.slice(0, 16)}…, build ${this.regionFingerprints.content.slice(0, 16)}…)`);
@@ -1022,7 +1025,7 @@ export class RegionRunner {
       // PW33: a checkpoint stamped with a different content fingerprint was
       // written by content this build does not reproduce — skip it rather
       // than restore state the current definitions cannot verify.
-      if (payload.fp && this.regionFingerprints && payload.fp !== this.regionFingerprints.content) return null;
+      if (payload.fp && this.acceptedContent && !this.acceptedContent.has(payload.fp)) return null;
       return payload;
     } catch {
       return null;

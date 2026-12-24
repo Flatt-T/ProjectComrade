@@ -2,14 +2,14 @@
 // engine/pack/rules/worldgen content it was created under; a runner built from
 // different content refuses to start before any restore or mutation.
 // Requires MMO_TEST_DATABASE_URL.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeMmoDatabase, mmoQuery, resetMmoDatabase } from '../../apps/service/src/mmo/db.js';
 import { releaseRegionLease } from '../../apps/service/src/mmo/store.js';
 import { seedFixtureWorld } from '../../apps/service/src/mmo/fixture.js';
 import { RegionRunner, type RegionSimSpec } from '../../apps/service/src/mmo/runner.js';
 import { createWorldHandler } from '../../apps/service/src/mmo/world.js';
-import { regionFingerprints } from '../../apps/service/src/mmo/fingerprints.js';
+import { PRESENTATION_EQUIVALENT_PACK_DIGESTS, regionFingerprints } from '../../apps/service/src/mmo/fingerprints.js';
 import { PERSISTENT_RULES_V1 } from '../../packages/contracts/src/index.js';
 
 const DB_URL = process.env.MMO_TEST_DATABASE_URL;
@@ -23,10 +23,10 @@ describeDb('mmo content fingerprints (PW33, real PostgreSQL)', () => {
   });
   afterAll(async () => { await closeMmoDatabase(); });
 
-  const mkRunner = (regionId: string, workerId: string) => new RegionRunner({
+  const mkRunner = (regionId: string, workerId: string, log: (ev: string, data?: unknown) => void = () => undefined) => new RegionRunner({
     regionId, workerId, leaseMs: 60_000, tickMs: TICK_MS, pollMs: 20,
     worldHandler: createWorldHandler(PERSISTENT_RULES_V1),
-    log: () => undefined,
+    log: log as never,
   });
 
   it('starts under matching fingerprints and refuses a mismatched build', async () => {
@@ -68,6 +68,50 @@ describeDb('mmo content fingerprints (PW33, real PostgreSQL)', () => {
     const after = await mmoQuery<{ fingerprints: unknown }>(
       'select fingerprints from region where region_id = $1', [fx.regionId]);
     expect(after[0].fingerprints).toBeNull();
+  }, 60_000);
+
+  it('restores from checkpoints stamped with a presentation-equivalent pack digest (beta blank map)', async () => {
+    const fx = await seedFixtureWorld({ leaseMs: 300_000, playerCount: 2 });
+    const sim = (fx.region.seed as { sim?: RegionSimSpec }).sim!;
+    const legacyDigest = 'e'.repeat(64);
+    const equivalents = PRESENTATION_EQUIVALENT_PACK_DIGESTS as Record<string, { digest: string; evidence: string }[]>;
+    const saved = equivalents[sim.packId];
+    equivalents[sim.packId] = [{ digest: legacyDigest, evidence: 'test: names-only change' }];
+    try {
+      const legacyFp = regionFingerprints(sim, PERSISTENT_RULES_V1, legacyDigest);
+      await mmoQuery('update region set fingerprints = $2::jsonb where region_id = $1',
+        [fx.regionId, JSON.stringify(legacyFp)]);
+
+      // Run once so a checkpoint exists, then restamp it as the old build wrote it.
+      const first = mkRunner(fx.regionId, fx.workerId);
+      await first.start();
+      await first.stop();
+      await releaseRegionLease(fx.regionId, fx.workerId).catch(() => undefined);
+      const [snap] = await mmoQuery<{ snapshot_id: string; payload: Buffer }>(
+        'select snapshot_id, payload from region_snapshot where region_id = $1 order by last_applied_seq desc, created_at desc limit 1',
+        [fx.regionId]);
+      expect(snap).toBeTruthy();
+      const payload = JSON.parse(snap.payload.toString('utf8')) as { fp?: string };
+      expect(payload.fp).toBe(regionFingerprints(sim, PERSISTENT_RULES_V1).content);
+      const restamped = Buffer.from(JSON.stringify({ ...payload, fp: legacyFp.content }), 'utf8');
+      await mmoQuery('update region_snapshot set payload = $2, payload_sha256 = $3 where snapshot_id = $1',
+        [snap.snapshot_id, restamped, createHash('sha256').update(restamped.toString('hex')).digest('hex')]);
+
+      // The next start restores that checkpoint rather than rejecting it and
+      // replaying the journal from genesis.
+      const events: { ev: string; data?: { snapshotId?: string } }[] = [];
+      const worker = randomUUID();
+      const second = mkRunner(fx.regionId, worker, (ev, data) => events.push({ ev, data: data as never }));
+      await second.start();
+      expect(second.currentGame).toBeTruthy();
+      expect(events.some(e => e.ev === 'region-snapshot-rejected')).toBe(false);
+      expect(events.find(e => e.ev === 'region-restored')?.data?.snapshotId).toBe(snap.snapshot_id);
+      expect(events.some(e => e.ev === 'region-created')).toBe(false);
+      await second.stop();
+      await releaseRegionLease(fx.regionId, worker).catch(() => undefined);
+    } finally {
+      if (saved) equivalents[sim.packId] = saved; else delete equivalents[sim.packId];
+    }
   }, 60_000);
 
   it('fingerprints are deterministic and content-sensitive', async () => {
