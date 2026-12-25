@@ -233,4 +233,29 @@ describe('PW31 tick-ordered remote effects', () => {
     expect(g.tick).toBeLessThanOrEqual(stalled + 5);
     expect(g.tick - stalled).toBeLessThanOrEqual(6);
   });
+
+  it('trails only 2 ticks on a good connection, so an order shows within 3 ticks', () => {
+    const g = new Game(setup());
+    const { s } = sessionFor(g);
+    s.noteServerTick(g.tick + 20, performance.now(), 'e1');
+    for (let i = 0; i < 60; i++) s.update(STEP_MS + 1);
+    const server = 20; // the anchor; a few ms elapsed at most
+    expect(g.tick).toBeGreaterThanOrEqual(server - 2);
+    expect(g.tick).toBeLessThanOrEqual(server);
+  });
+
+  it('widens the trail when effects arrive with no room left, instead of resyncing again', () => {
+    const g = new Game(setup());
+    const { s, resync } = sessionFor(g);
+    s.noteServerTick(g.tick + 20, performance.now(), 'e1');
+    for (let i = 0; i < 60; i++) s.update(STEP_MS + 1);
+    const before = g.tick;
+    // An effect due on the very next tick: margin 1 → back off one tick.
+    s.applyRemote(g.tick + 1, 0, { t: 'stop', ids: [] } as Command, 'k1');
+    s.noteServerTick(before + 2, performance.now(), 'e1');
+    for (let i = 0; i < 10; i++) s.update(STEP_MS + 1);
+    // Trail now 3: the client holds 3 behind the server estimate.
+    expect(g.tick).toBeLessThanOrEqual(before + 2 - 3 + 1);
+    expect(resync).not.toHaveBeenCalled();
+  });
 });

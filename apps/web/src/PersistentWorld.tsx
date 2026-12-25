@@ -3,6 +3,7 @@
 // over /mmo, and applies the server's resolved command stream in journal order.
 // Authoritative checksums arrive as observations; a mismatch (or a lost event gap)
 // triggers a fresh snapshot — the client never predicts its own state.
+import { FusionAudio, loadAudioSettings } from '../../../packages/fusion/src/audio';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Entity, Game, PACKS, QueueKind, WORLD_PACK_ID, claimIncome, registryPacks, restoreGame, type SectDoctrine,
@@ -193,6 +194,8 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     onTravel(to, { x: Math.round(cell.x), y: Math.round(cell.y) });
   };
   const rig = useRef<{ game: Game; session: PersistentSession; renderer: FusionRenderer } | null>(null);
+  /** Unit voices and battle sound: orders are acknowledged the instant they are given. */
+  const audio = useRef<FusionAudio | null>(null);
   const connRef = useRef<MmoConnection | null>(null);
   const mode = useRef<Mode>('normal');
   const placing = useRef<string | null>(null);
@@ -343,6 +346,27 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         }
         session = new PersistentSession(game, slot, conn, regionId);
         rig.current = { game, session, renderer };
+        // A resnapshot builds a fresh game: give it a fresh sound stage.
+        try {
+          void audio.current?.ctx.close();
+          const sfx = new FusionAudio(game, slot, loadAudioSettings());
+          audio.current = sfx;
+          void sfx.load();
+          sfx.resume();
+        } catch { audio.current = null; }
+        {
+          // Acknowledge every unit order on the click itself, not when the
+          // journaled order comes back from the server.
+          const s = session, send = s.issue.bind(s);
+          s.issue = cmd => {
+            send(cmd);
+            const ids = (cmd as { ids?: number[] }).ids;
+            if (ids?.length) {
+              const own = ids.map(id => s.game.entities.get(id)).filter((e): e is Entity => !!e && e.owner === s.slot && e.kind === 'unit');
+              audio.current?.reply(own, 'order');
+            }
+          };
+        }
         // Read-only handle for beta scenario tooling: exposes the live rig so an
         // external driver can translate map cells to screen coordinates. The beta
         // contract already accepts modified clients, so this grants nothing new.
@@ -611,6 +635,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         for (const id of [...r.renderer.selected]) { const e = r.game.entities.get(id); if (!e || e.hp <= 0) r.renderer.selected.delete(id); }
         if (r.renderer.beyondDecks !== borderDecks) r.renderer.beyondDecks = borderDecks;
         r.renderer.draw(alpha);
+        if (canvas.current) audio.current?.update({ toScreen: (x, y) => r.renderer.toScreen(x, y), width: canvas.current.width, height: canvas.current.height });
         drawBorderContacts(r.renderer);
         const mySlot = r.session.slot;
         const radar = [...r.game.entities.values()].some(e => e.owner === mySlot && e.kind === 'structure' && e.hp > 0 && r.game.pack.structures[e.type]?.radar) && !r.game.lowPower(mySlot);
@@ -746,16 +771,17 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
       else if (ev.key === 'F3') { ev.preventDefault(); void toggleView(); }
     };
     const keyup = (ev: KeyboardEvent) => keys.current.delete(ev.key);
-    window.addEventListener('keydown', keydown);
+    window.addEventListener('keydown', keydown); const wakeAudio = () => audio.current?.resume(); window.addEventListener('pointerdown', wakeAudio); window.addEventListener('keydown', wakeAudio);
     window.addEventListener('keyup', keyup);
 
     return () => {
       cancelAnimationFrame(raf); observer.disconnect(); ticker?.terminate();
       offNotes();
-      window.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup);
+      window.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup); window.removeEventListener('pointerdown', wakeAudio); window.removeEventListener('keydown', wakeAudio);
       offBorder();
       window.clearInterval(mapTimer); window.clearInterval(followTimer);
       session?.dispose(); conn.close(); rig.current = null;
+      void audio.current?.ctx.close(); audio.current = null;
       viewCtl.current?.dispose(); viewCtl.current = null;
       window.clearInterval(protTimer);
       window.clearInterval(offersTimer);
@@ -1068,6 +1094,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
         if (s.x >= x1 && s.x <= x2 && s.y >= y1 && s.y <= y2) picked.push(e.id);
       }
       r.renderer.selected = new Set(ev.shiftKey ? [...r.renderer.selected, ...picked] : picked);
+      audio.current?.reply(picked.map(id => r.game.entities.get(id)).filter((e): e is Entity => !!e), 'select');
       return;
     }
     click(p.x, p.y, { shift: ev.shiftKey, ctrl: ev.ctrlKey || ev.metaKey, alt: ev.altKey });
@@ -1251,6 +1278,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
       }
       if (mods.shift && target.kind === 'unit') { if (renderer.selected.has(target.id)) renderer.selected.delete(target.id); else renderer.selected.add(target.id); }
       else renderer.selected = new Set([target.id]);
+      if (target.kind === 'unit') audio.current?.reply([target], 'select');
       return;
     }
     if (!units.length) { renderer.selected = target ? new Set([target.id]) : new Set(); return; }

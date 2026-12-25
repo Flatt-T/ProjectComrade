@@ -213,7 +213,7 @@ export class PersistentSession implements Session {
   slot: number;
 
   // PW31 (THU-2442): tick-ordered presentation buffer. The client sim trails
-  // the authoritative tick by RENDER_DELAY_TICKS so every journaled effect still
+  // the authoritative tick by an adaptive trail so every journaled effect still
   // arrives while its execution tick is applicable; commands apply at their
   // original atTick in journal order, deduplicated by effect identity. Checksums
   // are recorded per tick so delayed observations still compare.
@@ -227,6 +227,9 @@ export class PersistentSession implements Session {
   private epoch = '';
   private pendingObs: { tick: number; sum: number }[] = [];
   private resyncCooldownUntil = 0;
+  /** Ticks this client trails the server: as small as the connection allows. */
+  private trail = BASE_TRAIL_TICKS;
+  private tightAt = 0;
   /** Set by the host to request one authoritative resnapshot (debounced here). */
   onNeedResync?: () => void;
 
@@ -259,6 +262,13 @@ export class PersistentSession implements Session {
       if (this.seenFx.has(key)) return;
       this.seenFx.add(key);
       if (this.seenFx.size > 16384) this.seenFx.clear();
+    }
+    // Adaptive trail: an effect that arrives with little or no room left means
+    // this connection needs more slack; back off before it costs a resnapshot.
+    const margin = atTick - this.game.tick;
+    if (margin <= 1) {
+      this.trail = Math.min(MAX_TRAIL_TICKS, this.trail + (margin <= 0 ? 2 : 1));
+      this.tightAt = performance.now();
     }
     if (atTick <= this.game.tick) { this.needResync(); return; }
     const fx = { atTick, order: this.fxOrder++, slot: fromSlot, cmd, key };
@@ -332,8 +342,10 @@ export class PersistentSession implements Session {
     // Trail the authoritative tick by a fixed render delay so journaled effects
     // still land on their original tick. Before the first observation the sim
     // free-runs from the snapshot tick (same wall rate as the server).
+    // Ease back toward the minimum after a quiet stretch.
+    if (this.trail > BASE_TRAIL_TICKS && now - this.tightAt > 20_000) { this.trail--; this.tightAt = now; }
     const horizon = this.haveServerTick
-      ? this.serverTickEstimate(now) - RENDER_DELAY_TICKS
+      ? this.serverTickEstimate(now) - this.trail
       : Number.MAX_SAFE_INTEGER;
     let n = 0;
     while (this.acc >= STEP_MS && n < MAX_STEPS_PER_FRAME && this.game.tick < horizon) {
@@ -374,11 +386,15 @@ export class PersistentSession implements Session {
   dispose() { this.unsub?.(); }
 }
 
-/** How far behind the authoritative tick the client sim trails (≈0.67 s). */
-// Orders are applied and fanned out as soon as they commit (gateway
-// applyNow + dispatchNow), so a journaled effect reaches the browser well
-// inside 6 ticks (400 ms); 10 ticks made every order feel sluggish.
-const RENDER_DELAY_TICKS = 6;
+/**
+ * How far behind the authoritative tick the client sim trails. An order lands
+ * on screen (1 + trail) ticks after the server takes it, so this is the whole
+ * order delay: 2 ticks (~130 ms) on a good connection. Orders are applied and
+ * fanned out the moment they commit (gateway applyNow + dispatchNow); a
+ * connection that delivers late widens the trail itself, up to MAX.
+ */
+const BASE_TRAIL_TICKS = 2;
+const MAX_TRAIL_TICKS = 10;
 
 /** Restore a region snapshot into a runnable Game (packs by id). */
 export function gameFromSnapshot(state: SnapshotState): Game {
