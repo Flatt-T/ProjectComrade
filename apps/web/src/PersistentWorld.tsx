@@ -1095,7 +1095,9 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
   function explainAttack(target: Entity) {
     const r = rig.current; if (!r) return;
     const me = r.game.players[r.session.slot];
-    if (me?.newcomerProtected) {
+    if (target.kind === 'structure' && r.game.pack.structures[target.type]?.site) {
+      flashNotice('Capture sites cannot be destroyed. Click the site (without Ctrl) to send your units to capture it.');
+    } else if (me?.newcomerProtected) {
       flashNotice('You are still settling, so your forces cannot fire. Use "End protection and fight" to attack now.');
     } else if (target.owner >= 0 && r.game.players[target.owner]?.newcomerProtected) {
       flashNotice(`${r.game.players[target.owner]?.name ?? 'That commander'} is still settling (blue ring) and cannot be attacked yet.`);
@@ -1108,6 +1110,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
   const CURSORS = {
     attack: svgCursor(`<circle cx='16' cy='16' r='9' fill='none' stroke='#000' stroke-width='4'/><circle cx='16' cy='16' r='9' fill='none' stroke='#ff4030' stroke-width='2'/><path d='M16 2v8M16 22v8M2 16h8M22 16h8' stroke='#000' stroke-width='4'/><path d='M16 2v8M16 22v8M2 16h8M22 16h8' stroke='#ff4030' stroke-width='2'/>`, 'crosshair'),
     harvest: svgCursor(`<path d='M16 5l9 11-9 11-9-11z' fill='#f2c14e' stroke='#000' stroke-width='2'/>`, 'cell'),
+    capture: svgCursor(`<path d='M10 27V5' stroke='#000' stroke-width='4'/><path d='M10 27V5' stroke='#ffd24a' stroke-width='2'/><path d='M11 6h13l-4 4 4 4H11z' fill='#ffd24a' stroke='#000' stroke-width='1.5'/>`, 'pointer'),
     move: svgCursor(`<path d='M16 4l5 8h-3v8h-4v-8h-3z' transform='rotate(180 16 16)' fill='#7dff7a' stroke='#000' stroke-width='1.5'/><ellipse cx='16' cy='25' rx='8' ry='3' fill='none' stroke='#7dff7a' stroke-width='2'/>`, 'default'),
   };
 
@@ -1119,6 +1122,7 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     const units = [...renderer.selected].map(id => game.entities.get(id)).filter((e): e is Entity => !!e && e.owner === session.slot && e.kind === 'unit' && e.hp > 0);
     const target = renderer.pick(x, y);
     if (!units.length) return target ? 'pointer' : 'default';
+    if (target && target.kind === 'structure' && game.pack.structures[target.type]?.site && target.owner !== session.slot) return CURSORS.capture;
     if (ctrl) return CURSORS.attack;
     if (target && target.owner !== session.slot && game.isEnemy(session.slot, target.owner)) return CURSORS.attack;
     const cell = renderer.screenToCell(x, y);
@@ -1250,6 +1254,15 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
       return;
     }
     if (!units.length) { renderer.selected = target ? new Set([target.id]) : new Set(); return; }
+    // Capture sites cannot be destroyed: they change hands when your units
+    // hold the ground beside them. Send the selection there instead of an
+    // attack order the units would drop.
+    if (target && target.kind === 'structure' && pack.structures[target.type]?.site && units.length && target.owner !== session.slot) {
+      const sx = target.cx + (target.w >> 1), sy = target.cy + (target.h >> 1);
+      session.issue({ t: 'move', ids: units.map(u => u.id), x: sx, y: sy }); mark('#ffd24a');
+      flashNotice(`${pack.structures[target.type].name}: sites cannot be destroyed. Keep units beside it to capture it — more units capture faster.`);
+      return;
+    }
     if (target && game.isEnemy(session.slot, target.owner)) {
       session.issue({ t: 'attack', ids: units.map(u => u.id), target: target.id }); mark('#ff5a4a');
       explainAttack(target);

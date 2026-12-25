@@ -166,6 +166,13 @@ export const VERIFIED_BETA_ENGINES: readonly { artifact: string; checkpointEngin
     checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
     evidence: 'cross-engine replay identical to 427316a4… from genesis and from its snapshots (scripts/engine-compat)',
   },
+  {
+    // Structure durability rebalance behind one journaled `setToughness`
+    // (off in every earlier history). Engine-compat against 7ffb8980…: IDENTICAL.
+    artifact: '581a3f41e8f8ed68b8bd6606816d87a84edbadcdeabff71499c296fc0e9b4055',
+    checkpointEngine: 'ef42e0e3b2405da1fa149d181c8e4496ba436c85',
+    evidence: 'cross-engine replay identical to 7ffb8980… from genesis and from its snapshots (scripts/engine-compat)',
+  },
 ];
 
 export function engineFingerprint(): string {

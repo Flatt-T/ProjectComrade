@@ -90,6 +90,9 @@ export type Command =
   /** Persistent profile only: switch on unit spacing and contained resource
    *  fields from this tick (journaled system input, adopted once per region). */
   | { t: 'setLand'; land: LandTuning }
+  /** Persistent profile only: rescale structure durability once (journaled);
+   *  existing structures keep their health fraction. */
+  | { t: 'setToughness'; structureHpMultiplier: number }
   /** Persistent profile only (THU-2944): grant (or revoke) another player free
    *  passage through this player's claimed territory. */
   | { t: 'setCrossing'; slot: number; to: number; on: boolean }
@@ -203,6 +206,8 @@ export interface LandTuning {
 export interface MmoTuning {
   /** Land handling (unit spacing, contained fields); absent: off. */
   land?: LandTuning;
+  /** Set once a journaled setToughness has rescaled structure durability. */
+  toughnessAdopted?: boolean;
   /** Structure max-HP multiplier vs unit damage (persistent bases level slower). */
   structureHpMultiplier: number;
   /** Live-unit supply cap per player; 0 disables the cap. */
@@ -1095,6 +1100,22 @@ export class Game {
     }
     // THU-2943: a shot from across a region seam is a system input, not a player order.
     if (cmd.t === 'seamHit') { if (this.persistent) this.seamHit(cmd); return; }
+    if (cmd.t === 'setToughness') {
+      if (this.persistent && this.mmo && !this.mmo.toughnessAdopted) {
+        const mult = Math.max(1, Math.min(100, Math.trunc(cmd.structureHpMultiplier)));
+        for (const e of [...this.entities.values()].sort((a, b) => a.id - b.id)) {
+          if (e.kind !== 'structure') continue;
+          const def = this.pack.structures[e.type];
+          if (!def) continue;
+          const max = Math.max(1, Math.round(def.hp * mult));
+          if (e.hp > 0) e.hp = Math.max(1, Math.min(max, Math.round((e.hp * max) / Math.max(1, e.maxHp))));
+          e.maxHp = max;
+        }
+        this.mmo.structureHpMultiplier = mult;
+        this.mmo.toughnessAdopted = true;
+      }
+      return;
+    }
     if (cmd.t === 'setLand') {
       if (this.persistent && this.mmo && !this.mmo.land) this.adoptLand(cmd.land);
       return;

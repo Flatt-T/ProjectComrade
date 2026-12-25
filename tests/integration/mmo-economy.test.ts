@@ -99,6 +99,9 @@ describeDb('territory economy (THU-2944, real PostgreSQL)', () => {
     expect(runner.currentGame!.mmo!.land!.containFields).toBe(true);
     const land = await mmoQuery(`select 1 from region_event where region_id = $1 and event_kind = 'rules' and payload ? 'land'`, [fx.regionId]);
     expect(land.length).toBe(1);
+    // And one journaled durability rebalance.
+    await waitFor(() => !!runner.currentGame?.mmo?.toughnessAdopted);
+    expect(runner.currentGame!.mmo!.structureHpMultiplier).toBe(5);
   }, 40_000);
 
   it('claims walled land, grants crossing, and trades only inside a land-holding alliance', async () => {

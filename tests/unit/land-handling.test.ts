@@ -103,4 +103,23 @@ describe('land handling', () => {
     run(g, 50); run(r, 50);
     expect(captureGame(r, { seed: 11 })).toBe(captureGame(g, { seed: 11 }));
   });
+
+  it('setToughness rescales structures once, keeping their health fraction', () => {
+    const g = region();
+    g.mmo!.structureHpMultiplier = 25;
+    const { x, y } = lane(g, 6);
+    const id = Object.keys(TD.structures).find(k => TD.structures[k].power > 0 && !TD.structures[k].wall)!;
+    const s = g.spawnStructure(id, 1, x, y - 1);
+    expect(s.maxHp).toBe(TD.structures[id].hp * 25);
+    s.hp = Math.round(s.maxHp * 0.4);
+    g.enqueue(-1, { t: 'setToughness', structureHpMultiplier: 5 }, g.tick + 1); g.step();
+    expect(s.maxHp).toBe(TD.structures[id].hp * 5);
+    expect(s.hp).toBe(Math.round(s.maxHp * 0.4));
+    expect(g.mmo!.toughnessAdopted).toBe(true);
+    // A second adoption changes nothing; new structures use the new multiplier.
+    g.enqueue(-1, { t: 'setToughness', structureHpMultiplier: 50 }, g.tick + 1); g.step();
+    expect(s.maxHp).toBe(TD.structures[id].hp * 5);
+    const t = g.spawnStructure(id, 1, x + 3, y - 1);
+    expect(t.maxHp).toBe(TD.structures[id].hp * 5);
+  });
 });

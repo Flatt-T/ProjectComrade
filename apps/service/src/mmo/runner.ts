@@ -51,6 +51,9 @@ const PACK_LIST = registryPacks();
 
 /** Land handling every region adopts once (see adoptLand). Not part of the rules profile. */
 const LAND_V1 = { unitSpacing: true, containFields: true, clearRadius: 6 } as const;
+/** Structure durability every economy-era region adopts once (was the profile's 25x:
+ *  sieges took many minutes and read as attacks doing nothing). */
+const TOUGHNESS_V1 = { structureHpMultiplier: 5 } as const;
 
 export interface SimPlayerSpec {
   playerId: string; name: string; faction: string;
@@ -341,6 +344,20 @@ export class RegionRunner {
     this.opts.log('region-land-adopted', { regionId: this.opts.regionId, tick: g.tick });
   }
 
+  /** One journaled durability rebalance, like adoptLand. */
+  private async adoptToughness(): Promise<void> {
+    const g = this.game;
+    if (!g?.mmo || g.mmo.toughnessAdopted || !this.opts.rules.economy || this.epoch === undefined) return;
+    await mmoTransaction(async tx => {
+      await assertRegionFence(tx, { regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch! });
+      await appendRegionEvent(tx, {
+        regionId: this.opts.regionId, workerId: this.opts.workerId, epoch: this.epoch!,
+        tick: g.tick, kind: 'rules', payload: { v: 1, toughness: TOUGHNESS_V1 },
+      });
+    });
+    this.opts.log('region-toughness-adopted', { regionId: this.opts.regionId, tick: g.tick });
+  }
+
   private async adoptEconomy(): Promise<void> {
     const g = this.game, economy = this.opts.rules.economy;
     if (!g?.mmo || g.mmo.economy || !economy || this.epoch === undefined) return;
@@ -585,6 +602,7 @@ export class RegionRunner {
     await this.rebindCompletedTransfers();
     await this.adoptEconomy();
     await this.adoptLand();
+    await this.adoptToughness();
 
     // Active regions recover missed wall time. A hibernated checkpoint re-anchors
     // after its tail: its slept time was already covered by journaled accrual.
@@ -2244,6 +2262,13 @@ export class RegionRunner {
     }
     if (event.event_kind === 'rules') {
       // THU-2944: the region adopts the economy at the next tick boundary.
+      const toughness = (payload as { toughness?: { structureHpMultiplier?: unknown } }).toughness;
+      if (toughness && typeof toughness === 'object' && typeof toughness.structureHpMultiplier === 'number') {
+        return {
+          v: 1, result: { rules: 'toughness' },
+          simEffects: [{ t: 'enqueue', slot: -1, atTick: this.game!.tick + 1, command: { t: 'setToughness', structureHpMultiplier: toughness.structureHpMultiplier } }],
+        };
+      }
       const land = (payload as { land?: unknown }).land;
       if (land && typeof land === 'object') {
         const l = land as Record<string, unknown>;
