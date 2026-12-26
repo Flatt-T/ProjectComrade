@@ -778,7 +778,7 @@ export class RegionRunner {
     if (this.busy || this.failed || !this.running) return;
     this.busy = true;
     try {
-      await this.applyUnappliedEvents();
+      await this.applyUnappliedEvents(false);
     } catch (error) {
       this.opts.log('apply-now-error', { error: String(error).slice(0, 200) });
     } finally {
@@ -1106,12 +1106,15 @@ export class RegionRunner {
   }
 
   /** Apply every unapplied command/scheduled journal event in seq order. */
-  private async applyUnappliedEvents(): Promise<void> {
+  /** `drains: false` (the order fast path) applies journal events in order and
+   *  leaves the side drains to the next regular poll. */
+  private async applyUnappliedEvents(drains = true): Promise<void> {
     for (;;) {
       // Renew before applying events, which can write through the fence.
       if (this.leaseHeartbeatDue()) await this.renewDuringAdvance();
       const events = await listUnappliedRegionEvents(this.opts.regionId, ['command', 'scheduled', 'accrual', 'transfer', 'seam', 'rules', 'visitor'], 64);
       if (!events.length) {
+        if (!drains) return;
         await this.drainSalvageEvents();
         await this.drainDepartEvents();
         await this.drainCaptureEvents();

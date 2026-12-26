@@ -4,6 +4,7 @@
 // Authoritative checksums arrive as observations; a mismatch (or a lost event gap)
 // triggers a fresh snapshot — the client never predicts its own state.
 import { FusionAudio, loadAudioSettings } from '../../../packages/fusion/src/audio';
+import { attachTouchGestures, isTouchDevice } from './touch';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Entity, Game, PACKS, QueueKind, WORLD_PACK_ID, claimIncome, registryPacks, restoreGame, type SectDoctrine,
@@ -1086,34 +1087,57 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     pt.down = false;
     if (pt.dragging) {
       pt.dragging = false; r.renderer.dragBox = null;
-      const x1 = Math.min(pt.sx, p.x), x2 = Math.max(pt.sx, p.x), y1 = Math.min(pt.sy, p.y), y2 = Math.max(pt.sy, p.y);
-      const picked: number[] = [];
-      for (const e of r.game.entities.values()) {
-        if (e.owner !== r.session.slot || e.kind !== 'unit' || e.hp <= 0) continue;
-        const s = r.renderer.toScreen(e.x, e.y);
-        if (s.x >= x1 && s.x <= x2 && s.y >= y1 && s.y <= y2) picked.push(e.id);
-      }
-      r.renderer.selected = new Set(ev.shiftKey ? [...r.renderer.selected, ...picked] : picked);
-      audio.current?.reply(picked.map(id => r.game.entities.get(id)).filter((e): e is Entity => !!e), 'select');
+      boxSelect(pt.sx, pt.sy, p.x, p.y, ev.shiftKey);
       return;
     }
     click(p.x, p.y, { shift: ev.shiftKey, ctrl: ev.ctrlKey || ev.metaKey, alt: ev.altKey });
   }
   function onWheel(ev: React.WheelEvent) {
-    const p = local(ev), r = rig.current; if (!r) return;
+    const p = local(ev);
+    zoomAt(p.x, p.y, ev.deltaY > 0 ? 0.9 : 1.1);
+  }
+  /** Zoom by `factor` about a screen point (wheel and pinch). */
+  function zoomAt(x: number, y: number, factor: number) {
+    const r = rig.current; if (!r) return;
     const cam = r.renderer.camera;
-    const before = { x: p.x / cam.zoom + cam.x, y: p.y / cam.zoom + cam.y };
+    const before = { x: x / cam.zoom + cam.x, y: y / cam.zoom + cam.y };
     // PW28 camera: wide enough to read a base layout (~28 cells on 1080p) but
     // never the whole 192-cell world; tight enough to inspect single units.
-    cam.zoom = Math.max(0.2, Math.min(maxZoomOf(r.renderer), cam.zoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
-    cam.x = before.x - p.x / cam.zoom; cam.y = before.y - p.y / cam.zoom;
+    cam.zoom = Math.max(0.2, Math.min(maxZoomOf(r.renderer), cam.zoom * factor));
+    cam.x = before.x - x / cam.zoom; cam.y = before.y - y / cam.zoom;
     r.renderer.clampCamera();
   }
-  function onContextMenu(ev: React.MouseEvent) {
-    ev.preventDefault();
+  /** Select own units inside a screen rectangle (mouse drag and long-press drag). */
+  function boxSelect(ax: number, ay: number, bx: number, by: number, add: boolean) {
+    const r = rig.current; if (!r) return;
+    const x1 = Math.min(ax, bx), x2 = Math.max(ax, bx), y1 = Math.min(ay, by), y2 = Math.max(ay, by);
+    const picked: number[] = [];
+    for (const e of r.game.entities.values()) {
+      if (e.owner !== r.session.slot || e.kind !== 'unit' || e.hp <= 0) continue;
+      const s = r.renderer.toScreen(e.x, e.y);
+      if (s.x >= x1 && s.x <= x2 && s.y >= y1 && s.y <= y2) picked.push(e.id);
+    }
+    r.renderer.selected = new Set(add ? [...r.renderer.selected, ...picked] : picked);
+    audio.current?.reply(picked.map(id => r.game.entities.get(id)).filter((e): e is Entity => !!e), 'select');
+  }
+  /** Select every own unit of the type under the point. */
+  function selectSameType(x: number, y: number) {
+    const r = rig.current; if (!r || mode.current !== 'normal') return;
+    const t = r.renderer.pick(x, y);
+    if (t?.kind === 'unit' && t.owner === r.session.slot) {
+      const same = [...r.game.entities.values()].filter(e => e.owner === r.session.slot && e.kind === 'unit' && e.type === t.type && e.hp > 0);
+      r.renderer.selected = new Set(same.map(e => e.id));
+      audio.current?.reply([t], 'select');
+    }
+  }
+  function cancelOrDeselect() {
     const r = rig.current; if (!r) return;
     if (mode.current !== 'normal') setMode('normal');
     else r.renderer.selected = new Set();
+  }
+  function onContextMenu(ev: React.MouseEvent) {
+    ev.preventDefault();
+    cancelOrDeselect();
   }
 
   const flashNotice = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(''), 4000); };
@@ -1322,6 +1346,42 @@ export default function PersistentWorld({ regionId, settled = true, onExit, at, 
     session.issue({ t: 'move', ids: units.map(u => u.id), x: Math.max(0, cell.x), y: Math.max(0, cell.y) });
     mark('#7dff7a');
   }
+
+  // Touch: one finger pans, tap selects/orders, pinch zooms, long-press drags a
+  // selection box (or, held still, selects that unit type), double tap selects
+  // the type, two-finger tap deselects. Attached once; handlers read through a ref.
+  const gestures = useRef({ click, zoomAt, boxSelect, selectSameType, cancelOrDeselect });
+  gestures.current = { click, zoomAt, boxSelect, selectSameType, cancelOrDeselect };
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el || !isTouchDevice()) return;
+    const box = { x: 0, y: 0, on: false };
+    const plain = { shift: false, ctrl: false, alt: false };
+    return attachTouchGestures(el, {
+      tap: (x, y) => gestures.current.click(x, y, plain),
+      doubleTap: (x, y) => gestures.current.selectSameType(x, y),
+      pan: (dx, dy) => {
+        const r = rig.current; if (!r) return;
+        r.renderer.camera.x -= dx / r.renderer.camera.zoom; r.renderer.camera.y -= dy / r.renderer.camera.zoom;
+        r.renderer.clampCamera();
+      },
+      pinch: (f, x, y) => gestures.current.zoomAt(x, y, f),
+      boxStart: (x, y) => {
+        Object.assign(box, { x, y, on: mode.current === 'normal' });
+        if (box.on && rig.current) rig.current.renderer.dragBox = { x1: x, y1: y, x2: x, y2: y };
+      },
+      boxMove: (x, y) => { if (box.on && rig.current) rig.current.renderer.dragBox = { x1: box.x, y1: box.y, x2: x, y2: y }; },
+      boxEnd: (x, y) => {
+        if (rig.current) rig.current.renderer.dragBox = null;
+        if (!box.on) { gestures.current.click(x, y, plain); return; }
+        box.on = false;
+        if (Math.hypot(x - box.x, y - box.y) < 12) gestures.current.selectSameType(x, y);
+        else gestures.current.boxSelect(box.x, box.y, x, y, false);
+      },
+      boxCancel: () => { box.on = false; if (rig.current) rig.current.renderer.dragBox = null; },
+      twoFingerTap: () => gestures.current.cancelOrDeselect(),
+    });
+  }, []);
 
   return <div className="fusion-battle pw-hud">
     <div ref={stage} className="battle-stage">

@@ -269,6 +269,30 @@ describeDb('mmo gateway (real PostgreSQL + real WebSocket)', () => {
     }
   });
 
+  it('turns an order round (socket in, journal, apply, result out) without waiting for a poll', async () => {
+    const client = await connect(port);
+    try {
+      client.send({ type: 'subscribe', regionId: fx.regionId, seenEpoch: '0', lastSeenEventSeq: '0' });
+      await waitFor(() => ofType(client.messages, 'snapshot').length === 1);
+      const epoch = ofType(client.messages, 'snapshot')[0].epoch;
+      const times: number[] = [];
+      for (let i = 0; i < 8; i++) {
+        const commandId = randomUUID();
+        const t0 = performance.now();
+        client.send({ type: 'command', commandId, regionId: fx.regionId, seenEpoch: epoch, lastSeenEventSeq: '0', action: { t: 'rally', x: 1 + i, y: 2 } });
+        await waitFor(() => ofType(client.messages, 'commandResult').some(r => r.commandId === commandId && r.status === 'applied'), 10_000, 1);
+        times.push(performance.now() - t0);
+      }
+      times.sort((a, b) => a - b);
+      const median = times[times.length >> 1];
+      console.log(`order round trip ms: median ${median.toFixed(1)}, all ${times.map(t => t.toFixed(0)).join(' ')}`);
+      // The runner poll and outbox pass are each 250 ms: the fast path must beat both.
+      expect(median).toBeLessThan(150);
+    } finally {
+      client.close();
+    }
+  });
+
   it('reconnects with a fresh snapshot and keeps the same durable player', async () => {
     const cookie = guestCookie();
     const first = await connect(port, cookie);
