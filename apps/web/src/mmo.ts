@@ -145,12 +145,15 @@ export class MmoConnection {
   /** Ask for a fresh snapshot (gap recovery / checksum mismatch). */
   resync() { if (this.regionId) this.subscribe(this.regionId, true); }
 
-  command(action: MmoAction) {
-    if (!this.regionId) return;
+  /** Send a durable intent; returns its command id ('' when no region is bound). */
+  command(action: MmoAction): string {
+    if (!this.regionId) return '';
+    const commandId = crypto.randomUUID();
     this.send({
-      type: 'command', commandId: crypto.randomUUID(), regionId: this.regionId,
+      type: 'command', commandId, regionId: this.regionId,
       seenEpoch: this.epoch, lastSeenEventSeq: this.lastAppliedSeq, action,
     });
+    return commandId;
   }
 
   get region() { return this.regionId; }
@@ -165,6 +168,8 @@ export class MmoConnection {
 
 const STEP_MS = 1000 / TICKS_PER_SECOND;
 const MAX_STEPS_PER_FRAME = TICKS_PER_SECOND * 2;
+/** Lag (ticks) the sim tolerates before it fast-forwards to the horizon. */
+const CATCHUP_SLACK_TICKS = 2;
 
 /** Translate a Fusion command into its durable-id MMO intent for the wire. */
 export function commandToMmo(regionId: string, cmd: Command): MmoAction | null {
@@ -230,6 +235,14 @@ export class PersistentSession implements Session {
   /** Ticks this client trails the server: as small as the connection allows. */
   private trail = BASE_TRAIL_TICKS;
   private tightAt = 0;
+  /**
+   * Own orders in flight. The server applies an order one tick after the tick
+   * it commits on, and that is never earlier than our current estimate of the
+   * server tick, so holding the sim at that estimate until the order's outcome
+   * returns means our own order can never arrive late (no resnapshot, no trail
+   * growth) however small the trail is. Bounded by HOLD_MAX_MS.
+   */
+  private holds = new Map<string, { tick: number; until: number }>();
   /** Set by the host to request one authoritative resnapshot (debounced here). */
   onNeedResync?: () => void;
 
@@ -240,7 +253,11 @@ export class PersistentSession implements Session {
     this.slot = slot;
     this.conn = conn;
     this.regionId = regionId;
-    this.unsub = conn.on(() => undefined); // keep the socket's listener set warm
+    this.unsub = conn.on(m => {
+      // Terminal outcome (applied / rejected / duplicate): the order's sim
+      // effect, if any, has already been delivered — release its hold.
+      if (m.type === 'commandResult' && m.status !== 'committed_pending_application') this.holds.delete(m.commandId);
+    });
   }
 
   setSlot(slot: number) { this.slot = slot; }
@@ -248,7 +265,12 @@ export class PersistentSession implements Session {
   /** Player orders leave as durable intents; the sim stream applies them back. */
   issue(cmd: Command) {
     const action = commandToMmo(this.regionId, cmd);
-    if (action) this.conn.command(action);
+    if (!action) return;
+    const id = this.conn.command(action);
+    if (id && this.haveServerTick) {
+      const now = performance.now();
+      this.holds.set(id, { tick: this.serverTickEstimate(now), until: now + HOLD_MAX_MS });
+    }
   }
 
   /**
@@ -300,6 +322,7 @@ export class PersistentSession implements Session {
     this.seenFx.clear();
     this.checksumHist.clear();
     this.pendingObs = [];
+    this.holds.clear();
     this.haveServerTick = false;
     this.resyncCooldownUntil = 0;
   }
@@ -343,10 +366,21 @@ export class PersistentSession implements Session {
     // still land on their original tick. Before the first observation the sim
     // free-runs from the snapshot tick (same wall rate as the server).
     // Ease back toward the minimum after a quiet stretch.
-    if (this.trail > BASE_TRAIL_TICKS && now - this.tightAt > 20_000) { this.trail--; this.tightAt = now; }
-    const horizon = this.haveServerTick
+    if (this.trail > BASE_TRAIL_TICKS && now - this.tightAt > TRAIL_EASE_MS) { this.trail--; this.tightAt = now; }
+    let horizon = this.haveServerTick
       ? this.serverTickEstimate(now) - this.trail
       : Number.MAX_SAFE_INTEGER;
+    for (const [id, h] of this.holds) {
+      if (now > h.until) this.holds.delete(id);
+      else horizon = Math.min(horizon, h.tick);
+    }
+    // Catch up. Wall-clock pacing alone runs the sim at exactly the server's
+    // rate, so any lag — the snapshot's age at restore (often tens of
+    // seconds), a slow or throttled frame — was never recovered and every
+    // order then appeared that many seconds late. Behind the horizon, run the
+    // missing ticks now (bounded per frame).
+    const behind = horizon - this.game.tick;
+    if (this.haveServerTick && behind > CATCHUP_SLACK_TICKS) this.acc = Math.max(this.acc, Math.min(behind, MAX_STEPS_PER_FRAME) * STEP_MS);
     let n = 0;
     while (this.acc >= STEP_MS && n < MAX_STEPS_PER_FRAME && this.game.tick < horizon) {
       const next = this.game.tick + 1;
@@ -389,12 +423,17 @@ export class PersistentSession implements Session {
 /**
  * How far behind the authoritative tick the client sim trails. An order lands
  * on screen (1 + trail) ticks after the server takes it, so this is the whole
- * order delay: 2 ticks (~130 ms) on a good connection. Orders are applied and
+ * order delay: 1 tick (~67 ms) on a good connection; the player's own orders
+ * additionally hold the sim (see holds) so they can never land late. Orders are applied and
  * fanned out the moment they commit (gateway applyNow + dispatchNow); a
  * connection that delivers late widens the trail itself, up to MAX.
  */
-const BASE_TRAIL_TICKS = 2;
+const BASE_TRAIL_TICKS = 1;
 const MAX_TRAIL_TICKS = 10;
+/** A widened trail eases back one tick per quiet stretch this long. */
+const TRAIL_EASE_MS = 5_000;
+/** Longest the sim waits on one of our own orders before running on regardless. */
+const HOLD_MAX_MS = 1_000;
 
 /** Restore a region snapshot into a runnable Game (packs by id). */
 export function gameFromSnapshot(state: SnapshotState): Game {

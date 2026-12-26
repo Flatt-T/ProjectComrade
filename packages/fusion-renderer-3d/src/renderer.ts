@@ -30,6 +30,9 @@ export interface Ghost { item: string; x: number; y: number }
 const PX = 32;
 /** Camera distance (cells) at zoom 1. */
 const BASE_DIST = 26;
+/** Unit hit radius in map cells, and the smallest on-screen radius (touch-friendly). */
+const PICK_CELLS = 0.6;
+const PICK_MIN_PX = 16;
 /** Below this camera distance the view starts lowering towards a close-up angle. */
 const CLOSE_DIST = 12;
 
@@ -595,13 +598,21 @@ export class FusionRenderer3D {
   pick(sx: number, sy: number): Entity | undefined {
     this.syncCamera();
     const viewer = this.game.players[this.viewer];
-    let best: Entity | undefined, bestD = Math.max(14, 22 * this.zoom);
+    // A unit is hit within its own on-screen footprint (~0.6 cell around its
+    // centre, at its depth), not a zoom-scaled radius: zoomed in, that radius
+    // reached hundreds of pixels, so a move click beside a lone selected MCV
+    // read as clicking the MCV itself (deploy) and beside other units as a
+    // reselect — the order never left.
+    let best: Entity | undefined, bestD = Infinity;
     for (const e of this.game.entities.values()) {
       if (e.hp <= 0 || e.kind !== 'unit' || e.carriedBy) continue;
       if (e.owner !== this.viewer && viewer && !viewer.visible[this.game.cellOf(e)]) continue;
-      const s = this.worldToScreen(e.x / LEPTONS, this.entityHeight(e) + 0.2, e.y / LEPTONS);
+      const wx = e.x / LEPTONS, wy = this.entityHeight(e) + 0.2, wz = e.y / LEPTONS;
+      const s = this.worldToScreen(wx, wy, wz);
+      const edge = this.worldToScreen(wx + PICK_CELLS, wy, wz);
+      const reach = Math.max(PICK_MIN_PX, Math.hypot(edge.x - s.x, edge.y - s.y));
       const d = Math.hypot(s.x - sx, s.y - sy);
-      if (d < bestD) { best = e; bestD = d; }
+      if (d <= reach && d < bestD) { best = e; bestD = d; }
     }
     if (best) return best;
     const g = this.groundPoint(sx, sy);

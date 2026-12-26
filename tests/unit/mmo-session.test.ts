@@ -25,20 +25,22 @@ function setup(): GameSetup {
 
 function fakeConn() {
   const sent: unknown[] = [];
+  const listeners: ((m: unknown) => void)[] = [];
   const conn = {
-    command: (a: unknown) => sent.push(a),
-    on: () => () => undefined,
+    command: (a: unknown) => { sent.push(a); return `cmd-${sent.length}`; },
+    on: (l: (m: unknown) => void) => { listeners.push(l); return () => undefined; },
     close: () => undefined,
   } as unknown as MmoConnection;
-  return { conn, sent };
+  const emit = (m: unknown) => listeners.forEach(l => l(m));
+  return { conn, sent, emit };
 }
 
 function sessionFor(g: Game) {
-  const { conn } = fakeConn();
+  const { conn, sent, emit } = fakeConn();
   const s = new PersistentSession(g, 0, conn, 'region-test');
   const resync = vi.fn();
   s.onNeedResync = resync;
-  return { s, resync };
+  return { s, resync, sent, emit };
 }
 
 function steps(s: PersistentSession, n: number) {
@@ -234,14 +236,45 @@ describe('PW31 tick-ordered remote effects', () => {
     expect(g.tick - stalled).toBeLessThanOrEqual(6);
   });
 
-  it('trails only 2 ticks on a good connection, so an order shows within 3 ticks', () => {
+  it('trails only 1 tick on a good connection, so an order shows within 2 ticks', () => {
     const g = new Game(setup());
     const { s } = sessionFor(g);
     s.noteServerTick(g.tick + 20, performance.now(), 'e1');
     for (let i = 0; i < 60; i++) s.update(STEP_MS + 1);
     const server = 20; // the anchor; a few ms elapsed at most
-    expect(g.tick).toBeGreaterThanOrEqual(server - 2);
+    expect(g.tick).toBeGreaterThanOrEqual(server - 1);
     expect(g.tick).toBeLessThanOrEqual(server);
+  });
+
+  it('catches up when it starts behind (an old snapshot) instead of staying behind forever', () => {
+    const g = new Game(setup());
+    const { s } = sessionFor(g);
+    // The restored snapshot is 300 ticks (20 s) older than the live server.
+    s.noteServerTick(g.tick + 300, performance.now(), 'e1');
+    // Ordinary frames: 25 of them is under half a second of wall time.
+    for (let i = 0; i < 25; i++) s.update(STEP_MS + 1);
+    expect(g.tick).toBeGreaterThanOrEqual(299);
+  });
+
+  it('holds the sim at the server tick while its own order is in flight, so the order is never late', () => {
+    const g = new Game(setup());
+    const unit = g.spawnUnit('minigunner', 0, g.map.w * 10 + 10);
+    const { s, resync, emit } = sessionFor(g);
+    s.noteServerTick(g.tick + 10, performance.now(), 'e1');
+    for (let i = 0; i < 30; i++) s.update(STEP_MS + 1);
+    const at = g.tick; // one behind the estimate
+    s.issue({ t: 'move', ids: [unit.id], x: 20, y: 20 });
+    // The server tick moves on while the order travels; the client may reach
+    // the order's commit tick but not pass it.
+    s.noteServerTick(at + 6, performance.now(), 'e1');
+    for (let i = 0; i < 20; i++) s.update(STEP_MS + 1);
+    expect(g.tick).toBeLessThanOrEqual(at + 1);
+    // The order lands one tick after the server tick it committed on.
+    s.applyRemote(at + 2, 0, { t: 'move', ids: [unit.id], x: 20, y: 20 }, 'own-1');
+    emit({ type: 'commandResult', commandId: 'cmd-1', status: 'applied' });
+    for (let i = 0; i < 20; i++) s.update(STEP_MS + 1);
+    expect(g.tick).toBeGreaterThan(at + 2);
+    expect(resync).not.toHaveBeenCalled();
   });
 
   it('widens the trail when effects arrive with no room left, instead of resyncing again', () => {
@@ -254,8 +287,8 @@ describe('PW31 tick-ordered remote effects', () => {
     s.applyRemote(g.tick + 1, 0, { t: 'stop', ids: [] } as Command, 'k1');
     s.noteServerTick(before + 2, performance.now(), 'e1');
     for (let i = 0; i < 10; i++) s.update(STEP_MS + 1);
-    // Trail now 3: the client holds 3 behind the server estimate.
-    expect(g.tick).toBeLessThanOrEqual(before + 2 - 3 + 1);
+    // Trail now 2 (base 1 + 1): the client holds 2 behind the server estimate.
+    expect(g.tick).toBeLessThanOrEqual(before + 2 - 2 + 1);
     expect(resync).not.toHaveBeenCalled();
   });
 });
